@@ -318,13 +318,23 @@ export function projectRoutes(db: Database) {
     )
     .post(
       "/",
-      ({ body, set }) => {
+      ({ body, set, requireUser }) => {
+        const user = requireUser();
         const now = Date.now();
         const id = ulid();
-        db.query(
-          `INSERT INTO projects (id, name, status, created_at, updated_at)
-           VALUES (?, ?, 'new', ?, ?)`,
-        ).run(id, body.name.trim(), now, now);
+        db.transaction(() => {
+          db.query(
+            `INSERT INTO projects (id, name, status, created_at, updated_at)
+             VALUES (?, ?, 'new', ?, ?)`,
+          ).run(id, body.name.trim(), now, now);
+          // developer ที่สร้างโปรเจกต์ต้องเป็นสมาชิกทันที ไม่งั้นจะมองไม่เห็นโปรเจกต์ของตัวเอง
+          // (admin เห็นทุกโปรเจกต์อยู่แล้ว ไม่ต้องเพิ่ม)
+          if (user.role !== "admin") {
+            db.query(
+              "INSERT INTO project_members (project_id, user_id, created_at) VALUES (?, ?, ?)",
+            ).run(id, user.id, now);
+          }
+        })();
         set.status = 201;
         return toProject(loadProject(db, id));
       },

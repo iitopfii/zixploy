@@ -1,7 +1,7 @@
 <script setup lang="ts">
 const api = useApi();
 const { t } = useI18n();
-const { isAdmin } = usePermissions();
+const { canWrite } = usePermissions();
 
 const {
   data: projects,
@@ -100,7 +100,7 @@ async function create() {
         >
           <AppIcon name="refresh" :size="15" />
         </button>
-        <button v-if="isAdmin" class="primary" @click="openCreate">
+        <button v-if="canWrite" class="primary" @click="openCreate">
           <AppIcon name="plus" :size="15" />
           {{ $t("projects.list.createButton") }}
         </button>
@@ -140,7 +140,7 @@ async function create() {
     </div>
 
     <!-- Create form -->
-    <form v-if="creating && isAdmin" class="card create" @submit.prevent="create">
+    <form v-if="creating && canWrite" class="card create" @submit.prevent="create">
       <h2 class="section-title">{{ $t("projects.list.createTitle") }}</h2>
       <label>
         <span>{{ $t("projects.list.nameLabel") }}</span>
@@ -203,8 +203,8 @@ async function create() {
       <div class="empty">
         <span class="empty-icon"><AppIcon name="box" :size="20" /></span>
         <span class="empty-title">{{ $t("projects.list.emptyTitle") }}</span>
-        <p v-if="isAdmin" class="small">{{ $t("projects.list.emptyHint") }}</p>
-        <button v-if="isAdmin" class="primary" @click="openCreate">
+        <p v-if="canWrite" class="small">{{ $t("projects.list.emptyHint") }}</p>
+        <button v-if="canWrite" class="primary" @click="openCreate">
           <AppIcon name="plus" :size="15" />
           {{ $t("projects.list.createButton") }}
         </button>

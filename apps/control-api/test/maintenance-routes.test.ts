@@ -257,3 +257,71 @@ describe("projects list — activeDeployment", () => {
     expect(mine.activeDeployment).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// ตั้งเวลาล้างอัตโนมัติ (0.1.31)
+
+function put(app: App, path: string, cookie: string, csrf: string, body: unknown) {
+  return app.handle(
+    new Request(`http://localhost${path}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie, "x-csrf-token": csrf },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+describe("ตั้งเวลาล้างอัตโนมัติ", () => {
+  test("ค่าเริ่มต้น: เปิด 20:00 UTC เพดาน 10 GB และมีเวลารอบถัดไป", async () => {
+    const { app, cookie } = await setup();
+    const body = await json(await get(app, "/api/v1/system/maintenance", cookie));
+    expect(body.schedule).toMatchObject({ enabled: true, hourUtc: 20, maxCacheGb: 10 });
+    expect(body.schedule.nextRunAt).toBeGreaterThan(Date.now());
+    expect(new Date(body.schedule.nextRunAt).getUTCHours()).toBe(20);
+  });
+
+  test("บันทึกแล้วอ่านกลับได้ · ปิดแล้วไม่มีรอบถัดไป · บันทึก audit", async () => {
+    const { app, db, cookie, csrf } = await setup();
+    const res = await put(app, "/api/v1/system/maintenance/schedule", cookie, csrf, {
+      enabled: false,
+      hourUtc: 3,
+      maxCacheGb: 0,
+    });
+    expect(res.status).toBe(200);
+    expect(await json(res)).toEqual({ enabled: false, hourUtc: 3, maxCacheGb: 0, nextRunAt: null });
+
+    const again = await json(await get(app, "/api/v1/system/maintenance", cookie));
+    expect(again.schedule).toMatchObject({ enabled: false, hourUtc: 3, maxCacheGb: 0 });
+
+    const audit = db
+      .query<{ n: number }, []>(
+        "SELECT count(*) AS n FROM audit_events WHERE action = 'maintenance_schedule_updated'",
+      )
+      .get();
+    expect(audit?.n).toBe(1);
+  });
+
+  test("ค่าผิดช่วง → 400 หรือ 422", async () => {
+    const { app, cookie, csrf } = await setup();
+    for (const body of [
+      { enabled: true, hourUtc: 24, maxCacheGb: 5 },
+      { enabled: true, hourUtc: -1, maxCacheGb: 5 },
+      { enabled: true, hourUtc: 3, maxCacheGb: -1 },
+      { enabled: true, hourUtc: 3.5, maxCacheGb: 5 },
+    ]) {
+      const res = await put(app, "/api/v1/system/maintenance/schedule", cookie, csrf, body);
+      expect([400, 422]).toContain(res.status);
+    }
+  });
+
+  test("งานที่ตัวตั้งเวลาสร้างแสดง auto=true", async () => {
+    const { app, db, cookie } = await setup();
+    const now = Date.now();
+    db.query(
+      `INSERT INTO maintenance_jobs (id, type, status, requested_by, created_at, updated_at, finished_at)
+       VALUES (?, 'prune_all', 'done', 'auto', ?, ?, ?)`,
+    ).run(ulid(), now, now, now);
+    const body = await json(await get(app, "/api/v1/system/maintenance", cookie));
+    expect(body.recent[0].auto).toBe(true);
+  });
+});

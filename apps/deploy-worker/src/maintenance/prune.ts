@@ -86,14 +86,45 @@ function humanBytes(bytes: number): string {
  * ไม่ล้างทั้งหมดโดย default เพราะ build ถัดไปจะช้ามากถ้าไม่มี cache เลย
  * (`--filter until=` รับหน่วยชั่วโมงในรูป "168h")
  */
-export async function pruneBuildCache(): Promise<PruneResult> {
+export interface PruneOptions {
+  /** เพดานขนาด build cache (GB) หลังตัดตามอายุแล้ว — 0/ไม่ใส่ = ไม่จำกัด */
+  maxCacheGb?: number;
+}
+
+/**
+ * args สำหรับจำกัดขนาด cache — buildx รุ่นใหม่ใช้ --max-used-space ส่วนรุ่นเก่าใช้
+ * --keep-storage (ความหมายเดียวกัน: ลบ cache ที่ใช้ล่าสุดนานสุดก่อนจนเหลือไม่เกินค่านี้)
+ */
+export function capArgs(maxCacheGb: number, legacy: boolean): string[] {
+  return [
+    "buildx",
+    "prune",
+    "-f",
+    legacy ? "--keep-storage" : "--max-used-space",
+    `${maxCacheGb}gb`,
+  ];
+}
+
+export async function pruneBuildCache(options: PruneOptions = {}): Promise<PruneResult> {
   const { code, out } = await dockerExec(
     ["buildx", "prune", "-f", "--filter", `until=${MAINTENANCE.keepCacheHours}h`],
     MAINTENANCE.jobTimeoutMs,
   );
   if (code !== 0) throw new Error(`buildx prune ล้มเหลว: ${out.trim().slice(0, 300)}`);
+  let reclaimed = parseReclaimed(out);
 
-  const reclaimed = parseReclaimed(out);
+  const cap = options.maxCacheGb ?? 0;
+  if (cap > 0) {
+    let capped = await dockerExec(capArgs(cap, false), MAINTENANCE.jobTimeoutMs);
+    if (capped.code !== 0 && /unknown flag/i.test(capped.out)) {
+      capped = await dockerExec(capArgs(cap, true), MAINTENANCE.jobTimeoutMs);
+    }
+    if (capped.code !== 0) {
+      throw new Error(`buildx prune (จำกัดขนาด) ล้มเหลว: ${capped.out.trim().slice(0, 300)}`);
+    }
+    reclaimed += parseReclaimed(capped.out);
+  }
+
   return { reclaimedBytes: reclaimed, summary: `build cache ${humanBytes(reclaimed)}` };
 }
 
@@ -113,11 +144,12 @@ export async function pruneDanglingImages(): Promise<PruneResult> {
 
 export async function runPrune(
   type: "prune_build_cache" | "prune_images" | "prune_all",
+  options: PruneOptions = {},
 ): Promise<PruneResult> {
-  if (type === "prune_build_cache") return pruneBuildCache();
+  if (type === "prune_build_cache") return pruneBuildCache(options);
   if (type === "prune_images") return pruneDanglingImages();
 
-  const cache = await pruneBuildCache();
+  const cache = await pruneBuildCache(options);
   const images = await pruneDanglingImages();
   const total = cache.reclaimedBytes + images.reclaimedBytes;
   return {

@@ -14,9 +14,17 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { API_PREFIX, AppError, isUlid, MONITORING } from "@zixploy/shared";
+import { API_PREFIX, AppError, AUTO_PRUNE_LIMITS, isUlid, MONITORING } from "@zixploy/shared";
 import { Elysia, t } from "elysia";
-import { activeMaintenance, enqueueMaintenance, recentMaintenance } from "../maintenance/store";
+import { getClientIp, recordAuditEvent } from "../audit/log";
+import {
+  activeMaintenance,
+  enqueueMaintenance,
+  getAutoPrune,
+  nextAutoPruneAt,
+  recentMaintenance,
+  setAutoPrune,
+} from "../maintenance/store";
 import {
   downsampleByPeak,
   latestContainerPoint,
@@ -69,9 +77,23 @@ const maintenanceSchema = t.Object({
   reclaimedBytes: t.Nullable(t.Number()),
   summary: t.Nullable(t.String()),
   failureMessage: t.Nullable(t.String()),
+  auto: t.Boolean(),
   createdAt: t.Number(),
   finishedAt: t.Nullable(t.Number()),
 });
+
+const scheduleSchema = t.Object({
+  enabled: t.Boolean(),
+  /** ชั่วโมงที่ล้าง (UTC) — dashboard แปลงเป็นเวลาท้องถิ่นเอง */
+  hourUtc: t.Integer({ minimum: 0, maximum: 23 }),
+  /** เพดานขนาด build cache (GB) — 0 = ไม่จำกัด ตัดตามอายุอย่างเดียว */
+  maxCacheGb: t.Integer({ minimum: 0, maximum: AUTO_PRUNE_LIMITS.maxCacheGbMax }),
+});
+
+const scheduleResponse = t.Composite([
+  scheduleSchema,
+  t.Object({ nextRunAt: t.Nullable(t.Number()) }),
+]);
 
 const rangeSchema = t.Object({
   fromTs: t.Number(),
@@ -99,6 +121,11 @@ function requireProject(db: Database, projectId: string): void {
     .get(projectId);
   if (!row)
     throw new AppError("PROJECT_NOT_FOUND", { th: "ไม่พบ project นี้", en: "Project not found" });
+}
+
+function scheduleView(db: Database) {
+  const settings = getAutoPrune(db);
+  return { ...settings, nextRunAt: nextAutoPruneAt(settings, Date.now()) };
 }
 
 // ---------------------------------------------------------------------------
@@ -135,19 +162,39 @@ export function monitoringRoutes(db: Database) {
       )
 
       // ── Maintenance (Phase 11) ──
-      // GET /system/maintenance — งานที่ค้างอยู่ + ประวัติล่าสุด
+      // GET /system/maintenance — งานที่ค้างอยู่ + ประวัติล่าสุด + ตั้งเวลาอัตโนมัติ
       .get(
         "/system/maintenance",
         () => ({
           active: activeMaintenance(db),
           recent: recentMaintenance(db, 5),
+          schedule: scheduleView(db),
         }),
         {
           response: t.Object({
             active: t.Nullable(maintenanceSchema),
             recent: t.Array(maintenanceSchema),
+            schedule: scheduleResponse,
           }),
         },
+      )
+
+      // PUT /system/maintenance/schedule — ตั้งเวลาล้างอัตโนมัติ (worker อ่านค่าเองทุกรอบ)
+      .put(
+        "/system/maintenance/schedule",
+        ({ body, request, session }) => {
+          setAutoPrune(db, body);
+          recordAuditEvent(db, {
+            actorUserId: session?.userId ?? null,
+            action: "maintenance_schedule_updated",
+            resourceType: "system",
+            resourceId: "maintenance",
+            metadata: { ...body },
+            ip: getClientIp(request),
+          });
+          return scheduleView(db);
+        },
+        { body: scheduleSchema, response: scheduleResponse },
       )
 
       // POST /system/maintenance/cleanup — สั่งล้าง cache (worker เป็นคนทำจริง)

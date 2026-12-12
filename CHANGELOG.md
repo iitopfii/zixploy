@@ -7,6 +7,10 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
+---
+
+## [0.1.28] — 2026-12-12
+
 ### Added
 - **สมาชิกและสิทธิ์** — เพิ่มผู้ใช้ได้หลายคนในหน้า Settings → สมาชิก (admin เท่านั้น) มี 3 role:
   `admin` ทำได้ทุกอย่างและเห็นทุกโปรเจกต์ · `developer` deploy และแก้ไขได้ · `viewer` ดูอย่างเดียว

@@ -142,7 +142,9 @@ describe("requiredAccess — นโยบายกลาง", () => {
     expect(requiredAccess("GET", "/api/v1/registries")).toEqual(developer);
     expect(requiredAccess("DELETE", "/api/v1/registries/R1")).toEqual(admin);
     expect(requiredAccess("GET", "/api/v1/github/branches")).toEqual(developer);
-    expect(requiredAccess("GET", "/api/v1/github/apps/A1/install-url")).toEqual(admin);
+    // GitHub: developer ผ่านด่านนี้ทั้งหมด แล้ว handler ตรวจสิทธิ์ราย app ต่อ (github-access.test.ts)
+    expect(requiredAccess("GET", "/api/v1/github/apps/A1/install-url")).toEqual(developer);
+    expect(requiredAccess("POST", "/api/v1/github/apps/manifest")).toEqual(developer);
     expect(requiredAccess("GET", "/api/v1/system/settings")).toEqual(admin);
     expect(requiredAccess("GET", "/api/v1/system/version")).toEqual({ kind: "authenticated" });
     expect(requiredAccess("GET", "/api/v1/audit-events")).toEqual(admin);

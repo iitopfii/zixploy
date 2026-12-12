@@ -1,6 +1,6 @@
 {
   "github": {
-    "subtitle": "จัดการ GitHub App ที่ใช้เชื่อมต่อ repository เข้ากับ project",
+    "subtitle": "สร้างและจัดการ GitHub App ของคุณ — คนอื่นจะเห็น app ของคุณเฉพาะเมื่อคุณให้สิทธิ์",
     "callback": {
       "appCreated": "สร้าง GitHub App สำเร็จ",
       "appCreatedNamed": "สร้าง GitHub App \"{name}\" สำเร็จ",
@@ -42,7 +42,7 @@
     },
     "connect": {
       "createHint": "สร้าง app จากหน้า settings เพื่อเชื่อมต่อ repository",
-      "askAdmin": "ติดต่อ admin ให้สร้างและติดตั้ง GitHub App ก่อน จึงจะเชื่อมต่อ repository ได้",
+      "askAdmin": "ยังไม่มี GitHub App ที่คุณใช้ได้ — ขอให้เจ้าของ app หรือ admin ให้สิทธิ์ก่อน จึงจะเชื่อมต่อ repository ได้",
       "notInstalled": "มี GitHub App แล้ว แต่ยังไม่ได้ติดตั้งกับ account ใด",
       "redirecting": "กำลัง redirect…",
       "installApp": "Install {name}",
@@ -67,6 +67,21 @@
       "branchesFailed": "ไม่สามารถดึง branches ได้",
       "selectBranch": "เลือก branch นี้",
       "noBranchMatch": "ไม่พบ branch ที่ตรงกับ \"{query}\""
+    },
+    "access": {
+      "title": "สิทธิ์ใช้ {name}",
+      "intro": "คนที่ได้รับสิทธิ์จะเห็น app นี้และเลือก repository ตอนตั้ง source ของโปรเจกต์ได้ แต่ติดตั้ง ลบ หรือให้สิทธิ์ต่อไม่ได้ คนอื่นจะไม่เห็น app นี้เลย",
+      "none": "ยังไม่ได้ให้สิทธิ์ใคร — มีแค่เจ้าของและ admin ที่เห็น app นี้",
+      "pick": "เลือก developer",
+      "grant": "ให้สิทธิ์",
+      "revoke": "ถอนสิทธิ์",
+      "noCandidates": "ไม่มี developer คนอื่นให้เพิ่ม (admin เห็นทุก app อยู่แล้ว)",
+      "grantFailed": "ให้สิทธิ์ไม่สำเร็จ",
+      "revokeFailed": "ถอนสิทธิ์ไม่สำเร็จ",
+      "share": "สิทธิ์",
+      "ownedBy": "เจ้าของ: {name}",
+      "systemApp": "app ของระบบ (admin ดูแล)",
+      "sharedWithYou": "ได้รับสิทธิ์ใช้"
     }
   }
 }

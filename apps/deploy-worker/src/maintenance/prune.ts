@@ -19,13 +19,16 @@ export interface PruneResult {
 }
 
 /**
- * ดึงตัวเลข "Total reclaimed space" จากท้ายผลลัพธ์ของ docker prune
+ * ดึงยอดพื้นที่ที่คืนจากท้ายผลลัพธ์ของ docker prune
  *
- * รูปแบบ: "Total reclaimed space: 1.234GB" — หน่วยเป็นฐาน 1000 (docker ใช้ HumanSize)
+ * รูปแบบ: `docker image prune` พิมพ์ "Total reclaimed space: 1.234GB" ส่วน
+ * `docker buildx prune` พิมพ์ "Total:\t1.234GB" — หน่วยเป็นฐาน 1000 (docker ใช้ HumanSize)
  * ไม่มีบรรทัดนี้ = ไม่มีอะไรถูกลบ → 0
  */
 export function parseReclaimed(stdout: string): number {
-  const match = /Total reclaimed space:\s*([\d.]+)\s*([A-Za-z]*)/i.exec(stdout);
+  const match =
+    /Total reclaimed space:\s*([\d.]+)\s*([A-Za-z]*)/i.exec(stdout) ??
+    /^Total:\s*([\d.]+)\s*([A-Za-z]*)\s*$/im.exec(stdout);
   if (!match) return 0;
 
   const value = Number(match[1]);

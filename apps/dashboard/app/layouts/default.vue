@@ -16,23 +16,61 @@ watch(
   () => (navOpen.value = false),
 );
 
-const { isAdmin } = usePermissions();
+const { isAdmin, canWrite } = usePermissions();
 
 /**
  * label เป็น key ใน nav.* · adminOnly = ส่วนของระบบที่ developer/viewer เข้าไม่ได้
  * (รายการเดียวกับ ADMIN_ONLY_PATHS ใน middleware/auth.global.ts — API ตรวจสิทธิ์จริงอีกชั้น)
  */
 const NAV = [
-  { to: "/", label: "projects", icon: "grid", exact: true, adminOnly: false },
-  { to: "/databases", label: "databases", icon: "database", exact: false, adminOnly: true },
-  { to: "/monitoring", label: "monitoring", icon: "activity", exact: false, adminOnly: true },
-  { to: "/docker", label: "docker", icon: "box", exact: false, adminOnly: true },
-  { to: "/settings/github", label: "github", icon: "github", exact: false, adminOnly: true },
-  { to: "/settings/members", label: "members", icon: "shield", exact: false, adminOnly: true },
-  { to: "/settings/system", label: "system", icon: "settings", exact: false, adminOnly: true },
+  { to: "/", label: "projects", icon: "grid", exact: true, adminOnly: false, writerOnly: false },
+  {
+    to: "/databases",
+    label: "databases",
+    icon: "database",
+    exact: false,
+    adminOnly: true,
+    writerOnly: false,
+  },
+  {
+    to: "/monitoring",
+    label: "monitoring",
+    icon: "activity",
+    exact: false,
+    adminOnly: true,
+    writerOnly: false,
+  },
+  { to: "/docker", label: "docker", icon: "box", exact: false, adminOnly: true, writerOnly: false },
+  // developer สร้าง/เชื่อม GitHub App ของตัวเองได้ (0.1.29) — viewer ไม่เห็น
+  {
+    to: "/settings/github",
+    label: "github",
+    icon: "github",
+    exact: false,
+    adminOnly: false,
+    writerOnly: true,
+  },
+  {
+    to: "/settings/members",
+    label: "members",
+    icon: "shield",
+    exact: false,
+    adminOnly: true,
+    writerOnly: false,
+  },
+  {
+    to: "/settings/system",
+    label: "system",
+    icon: "settings",
+    exact: false,
+    adminOnly: true,
+    writerOnly: false,
+  },
 ] as const;
 
-const nav = computed(() => NAV.filter((item) => !item.adminOnly || isAdmin.value));
+const nav = computed(() =>
+  NAV.filter((item) => (!item.adminOnly || isAdmin.value) && (!item.writerOnly || canWrite.value)),
+);
 
 const loggingOut = ref(false);
 async function logout() {

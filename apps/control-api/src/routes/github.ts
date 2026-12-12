@@ -8,6 +8,9 @@
  * GET    /api/v1/github/apps/:id/install-url            — auth
  * GET    /api/v1/github/apps/:id/setup                  — auth, post-install callback
  * DELETE /api/v1/github/apps/:id                        — auth+CSRF, ลบ app
+ * GET    /api/v1/github/apps/:id/grants                 — auth, คนที่ได้รับสิทธิ์ + คนที่ให้สิทธิ์เพิ่มได้
+ * PUT    /api/v1/github/apps/:id/grants/:userId         — auth+CSRF, ให้สิทธิ์ใช้ app
+ * DELETE /api/v1/github/apps/:id/grants/:userId         — auth+CSRF, ถอนสิทธิ์
  * GET    /api/v1/github/installations                   — auth, list stored installations
  * GET    /api/v1/github/installations/:id/repositories  — auth, live from GitHub API
  * GET    /api/v1/github/branches                        — auth, query: installationId, repo
@@ -15,11 +18,20 @@
  * DELETE /api/v1/projects/:id/source                    — auth + CSRF, disconnect repository
  *
  * ห้าม endpoint ใดส่ง private key, webhook secret, installation token หรือ JWT ออก response
+ *
+ * สิทธิ์ราย app (0.1.29, github/access.ts): developer สร้าง app ของตัวเองได้ · คนอื่นไม่เห็น app
+ * นั้นจนกว่าเจ้าของหรือ admin จะให้สิทธิ์ · admin เห็นและจัดการได้ทุก app
  */
 
 import type { Database } from "bun:sqlite";
 import { API_PREFIX, AppError, isUlid, ulid } from "@zixploy/shared";
 import { Elysia, t } from "elysia";
+import {
+  appAccess,
+  assertAppAccess,
+  assertInstallationAccess,
+  visibleAppIds,
+} from "../github/access";
 import type { GitHubAppRegistry } from "../github/registry";
 import { log } from "../logger";
 import { authPlugin, requireAuthenticated } from "../plugins/auth";
@@ -55,7 +67,17 @@ const appSchema = t.Object({
   name: t.String(),
   htmlUrl: t.String(),
   ownerLogin: t.Nullable(t.String()),
+  /** ชื่อผู้ใช้ Zixploy ที่เป็นเจ้าของ — null = app ของระบบ (admin ดูแล) */
+  ownerUsername: t.Nullable(t.String()),
+  /** สิทธิ์ของผู้ใช้ปัจจุบันต่อ app นี้ — UI ซ่อนปุ่มติดตั้ง/ลบ/ให้สิทธิ์เมื่อเป็น use */
+  access: t.Union([t.Literal("manage"), t.Literal("use")]),
   createdAt: t.Number(),
+});
+
+const grantUserSchema = t.Object({
+  userId: t.String(),
+  username: t.String(),
+  role: t.String(),
 });
 
 const repoSchema = t.Object({
@@ -164,16 +186,45 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // === Auth-required endpoints ===
     .guard({ beforeHandle: requireAuthenticated })
 
-    // list GitHub Apps
-    .get("/apps", () => ({ items: registry.listApps() }), {
-      response: t.Object({ items: t.Array(appSchema) }),
-    })
+    // list GitHub Apps — เฉพาะที่ผู้ใช้เป็นเจ้าของ ได้รับสิทธิ์ หรือทั้งหมดถ้าเป็น admin
+    .get(
+      "/apps",
+      ({ requireUser }) => {
+        const user = requireUser();
+        const visible = visibleAppIds(db, user);
+        const owners = new Map(
+          db
+            .query<{ id: string; username: string | null }, []>(
+              `SELECT ga.id, u.username FROM github_apps ga
+                 LEFT JOIN users u ON u.id = ga.owner_user_id`,
+            )
+            .all()
+            .map((r) => [r.id, r.username]),
+        );
+        const items = registry
+          .listApps()
+          .filter((a) => visible === "all" || visible.has(a.id))
+          .map((a) => ({
+            id: a.id,
+            appId: a.appId,
+            slug: a.slug,
+            name: a.name,
+            htmlUrl: a.htmlUrl,
+            ownerLogin: a.ownerLogin,
+            ownerUsername: owners.get(a.id) ?? null,
+            access: appAccess(db, user, a.id) ?? ("use" as const),
+            createdAt: a.createdAt,
+          }));
+        return { items };
+      },
+      { response: t.Object({ items: t.Array(appSchema) }) },
+    )
 
     // สร้าง manifest form — browser POST ไป GitHub เพื่อสร้าง app
     .post(
       "/apps/manifest",
-      ({ body }) => {
-        const form = registry.createManifest(body.name, body.organization);
+      ({ body, requireUser }) => {
+        const form = registry.createManifest(body.name, body.organization, requireUser().id);
         return { action: form.action, manifest: form.manifest, state: form.state };
       },
       {
@@ -192,7 +243,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // manifest redirect callback — GitHub ส่ง code+state กลับมา
     .get(
       "/apps/callback",
-      async ({ query, set }) => {
+      async ({ query, set, requireUser }) => {
         const { code, state } = query;
         if (!code || !state) {
           set.status = 302;
@@ -201,7 +252,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
         }
 
         try {
-          const created = await registry.completeManifest(code, state);
+          const created = await registry.completeManifest(code, state, requireUser().id);
           set.status = 302;
           set.headers = {
             location: `/settings/github?github=app-created&app=${encodeURIComponent(created.name)}&id=${created.id}`,
@@ -225,7 +276,8 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // install URL ของ app
     .get(
       "/apps/:id/install-url",
-      ({ params }) => {
+      ({ params, requireUser }) => {
+        assertAppAccess(db, requireUser(), params.id, "manage");
         const url = registry.getInstallUrl(params.id);
         if (!url) {
           throw new AppError("INSTALLATION_NOT_FOUND", {
@@ -244,9 +296,9 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // post-install setup callback — GitHub ส่ง installation_id มา
     .get(
       "/apps/:id/setup",
-      async ({ params, query, set }) => {
+      async ({ params, query, set, requireUser }) => {
         const appRow = registry.getApp(params.id);
-        if (!appRow) {
+        if (!appRow || appAccess(db, requireUser(), params.id) !== "manage") {
           set.status = 302;
           set.headers = { location: "/settings/github#github=error" };
           return;
@@ -343,7 +395,8 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // ลบ GitHub App
     .delete(
       "/apps/:id",
-      ({ params }) => {
+      ({ params, requireUser }) => {
+        assertAppAccess(db, requireUser(), params.id, "manage");
         registry.deleteApp(params.id);
         return { ok: true };
       },
@@ -353,10 +406,97 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
       },
     )
 
+    // ใครใช้ app นี้ได้บ้าง + คนที่ให้สิทธิ์เพิ่มได้ (developer ที่ยังไม่มีสิทธิ์และไม่ใช่เจ้าของ)
+    // admin ไม่อยู่ในรายการเพราะเห็นทุก app อยู่แล้ว · viewer ตั้ง source ไม่ได้จึงไม่มีประโยชน์
+    .get(
+      "/apps/:id/grants",
+      ({ params, requireUser }) => {
+        assertAppAccess(db, requireUser(), params.id, "manage");
+        const grants = db
+          .query<{ userId: string; username: string; role: string }, [string]>(
+            `SELECT u.id AS userId, u.username, u.role FROM github_app_grants g
+               JOIN users u ON u.id = g.user_id
+              WHERE g.app_id = ? ORDER BY u.username`,
+          )
+          .all(params.id);
+        const candidates = db
+          .query<{ userId: string; username: string; role: string }, [string, string]>(
+            `SELECT u.id AS userId, u.username, u.role FROM users u
+              WHERE u.role = 'developer' AND u.disabled_at IS NULL
+                AND u.id IS NOT (SELECT owner_user_id FROM github_apps WHERE id = ?)
+                AND u.id NOT IN (SELECT user_id FROM github_app_grants WHERE app_id = ?)
+              ORDER BY u.username`,
+          )
+          .all(params.id, params.id);
+        return { grants, candidates };
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        response: t.Object({
+          grants: t.Array(grantUserSchema),
+          candidates: t.Array(grantUserSchema),
+        }),
+      },
+    )
+
+    .put(
+      "/apps/:id/grants/:userId",
+      ({ params, requireUser }) => {
+        const user = requireUser();
+        assertAppAccess(db, user, params.id, "manage");
+        const target = db
+          .query<{ role: string; disabled_at: number | null }, [string]>(
+            "SELECT role, disabled_at FROM users WHERE id = ?",
+          )
+          .get(params.userId);
+        if (!target || target.disabled_at !== null) {
+          throw new AppError("NOT_FOUND", { th: "ไม่พบผู้ใช้นี้", en: "User not found" });
+        }
+        if (target.role !== "developer") {
+          throw new AppError(
+            "VALIDATION_ERROR",
+            {
+              th: "ให้สิทธิ์ได้เฉพาะ developer — admin เห็นทุก app อยู่แล้ว ส่วน viewer ตั้ง source ไม่ได้",
+              en: "Only developers can be granted access. Admins already see every app and viewers cannot set a source",
+            },
+            { field: "userId" },
+          );
+        }
+        db.query(
+          `INSERT OR IGNORE INTO github_app_grants (app_id, user_id, granted_by, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).run(params.id, params.userId, user.id, Date.now());
+        log.info("github app access granted", { appRowId: params.id, userId: params.userId });
+        return { ok: true };
+      },
+      {
+        params: t.Object({ id: t.String(), userId: t.String() }),
+        response: t.Object({ ok: t.Boolean() }),
+      },
+    )
+
+    .delete(
+      "/apps/:id/grants/:userId",
+      ({ params, requireUser }) => {
+        assertAppAccess(db, requireUser(), params.id, "manage");
+        db.query("DELETE FROM github_app_grants WHERE app_id = ? AND user_id = ?").run(
+          params.id,
+          params.userId,
+        );
+        log.info("github app access revoked", { appRowId: params.id, userId: params.userId });
+        return { ok: true };
+      },
+      {
+        params: t.Object({ id: t.String(), userId: t.String() }),
+        response: t.Object({ ok: t.Boolean() }),
+      },
+    )
+
     // list stored installations
     .get(
       "/installations",
-      () => {
+      ({ requireUser }) => {
+        const visible = visibleAppIds(db, requireUser());
         const rows = db
           .query<InstallationRow & { app_name: string | null }, []>(
             `SELECT gi.id, gi.installation_id, gi.account_login, gi.account_type,
@@ -367,7 +507,11 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
              WHERE gi.status != 'deleted'
              ORDER BY gi.created_at DESC`,
           )
-          .all();
+          .all()
+          .filter(
+            (row) =>
+              visible === "all" || (row.github_app_id !== null && visible.has(row.github_app_id)),
+          );
         return {
           items: rows.map((row) => ({
             id: row.id,
@@ -388,7 +532,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // list repositories (live from GitHub API)
     .get(
       "/installations/:installationId/repositories",
-      async ({ params, query }) => {
+      async ({ params, query, requireUser }) => {
         const installationId = Number(params.installationId);
         if (!installationId || Number.isNaN(installationId)) {
           throw new AppError("VALIDATION_ERROR", {
@@ -396,6 +540,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
             en: "Invalid installationId",
           });
         }
+        assertInstallationAccess(db, requireUser(), installationId);
 
         // ตรวจว่า installation นี้อยู่ในระบบของเรา
         const row = db
@@ -460,7 +605,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
     // list branches (live from GitHub API)
     .get(
       "/branches",
-      async ({ query }) => {
+      async ({ query, requireUser }) => {
         const installationId = Number(query.installationId);
         if (!installationId || Number.isNaN(installationId)) {
           throw new AppError("VALIDATION_ERROR", {
@@ -468,6 +613,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
             en: "Invalid installationId",
           });
         }
+        assertInstallationAccess(db, requireUser(), installationId);
 
         const { repo } = query;
         if (!repo) {
@@ -511,7 +657,7 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
 
     .post(
       "/:id/source",
-      async ({ params, body }) => {
+      async ({ params, body, requireUser }) => {
         if (!isUlid(params.id)) {
           throw new AppError("PROJECT_NOT_FOUND", {
             th: "ไม่พบ project นี้",
@@ -538,6 +684,8 @@ export function githubRoutes(db: Database, registry: GitHubAppRegistry) {
         }
 
         assertValidRepoFullName(body.repoFullName);
+        // ต้องมีสิทธิ์ใช้ app ของ installation นี้ — ไม่งั้นเอา repo จาก app ของคนอื่นมาผูกได้
+        assertInstallationAccess(db, requireUser(), body.installationId);
 
         // ตรวจสอบ installation และสิทธิ์เข้าถึง repo ผ่าน GitHub API จริง
         const installRow = db

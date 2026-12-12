@@ -95,7 +95,65 @@ export const MAINTENANCE = {
    * ไม่ล้างทั้งหมดโดย default เพราะ build ถัดไปจะช้ามากถ้าไม่มี cache เลย
    */
   keepCacheHours: 168,
+  /** requested_by ของงานที่ตัวตั้งเวลาสร้าง (ไม่ใช่ user id) */
+  autoRequester: "auto",
+  /**
+   * เลยเวลาที่ตั้งไว้ไม่เกินเท่านี้ยังตามทำได้ (เช่น worker restart ช่วง 03:00)
+   * แต่ไม่ล้างทันทีตอนเพิ่งเปิดใช้ตอนบ่าย — รอรอบถัดไปแทน
+   */
+  autoCatchUpMs: 6 * 60 * 60 * 1000,
 } as const;
+
+/**
+ * ตั้งเวลาล้าง cache อัตโนมัติ (0.1.31) — เก็บเป็น JSON ใน system_settings key `auto_prune`
+ *
+ * hourUtc เก็บเป็น UTC เพราะ container ทุกตัวรันด้วย UTC — dashboard แปลงเป็นเวลาท้องถิ่นให้
+ * maxCacheGb = 0 คือไม่จำกัดขนาด (ตัดตามอายุ keepCacheHours อย่างเดียว)
+ */
+export interface AutoPruneSettings {
+  enabled: boolean;
+  hourUtc: number;
+  maxCacheGb: number;
+}
+
+export const AUTO_PRUNE_KEY = "auto_prune";
+
+export const AUTO_PRUNE_DEFAULTS: AutoPruneSettings = {
+  enabled: true,
+  hourUtc: 20,
+  maxCacheGb: 10,
+};
+
+export const AUTO_PRUNE_LIMITS = { maxCacheGbMax: 1000 } as const;
+
+/** อ่านค่าจาก DB แบบทนทาน — ค่าที่หายหรือผิดรูปตกไปใช้ค่า default ทีละช่อง */
+export function parseAutoPruneSettings(raw: string | null | undefined): AutoPruneSettings {
+  let value: Partial<Record<keyof AutoPruneSettings, unknown>> = {};
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") value = parsed as typeof value;
+    } catch {
+      // ค่าเสีย — ใช้ default
+    }
+  }
+  const hour = value.hourUtc;
+  const max = value.maxCacheGb;
+  return {
+    enabled: typeof value.enabled === "boolean" ? value.enabled : AUTO_PRUNE_DEFAULTS.enabled,
+    hourUtc:
+      typeof hour === "number" && Number.isInteger(hour) && hour >= 0 && hour <= 23
+        ? hour
+        : AUTO_PRUNE_DEFAULTS.hourUtc,
+    maxCacheGb:
+      typeof max === "number" &&
+      Number.isInteger(max) &&
+      max >= 0 &&
+      max <= AUTO_PRUNE_LIMITS.maxCacheGbMax
+        ? max
+        : AUTO_PRUNE_DEFAULTS.maxCacheGb,
+  };
+}
 
 /** Docker volume driver ที่อนุญาต — MVP: local เท่านั้น (Phase 7) */
 export const VOLUME_ALLOWED_DRIVERS = ["local"] as const;

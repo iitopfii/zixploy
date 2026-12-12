@@ -105,6 +105,79 @@ async function cleanCache() {
   }
 }
 
+// ── ตั้งเวลาล้างอัตโนมัติ (0.1.31) ──
+// API เก็บชั่วโมงเป็น UTC — ตัวเลือกมีค่าเป็นชั่วโมง UTC แต่ป้ายแสดงเป็นเวลาท้องถิ่น
+// ของ browser (รองรับ timezone ที่เหลื่อมครึ่งชั่วโมงได้โดยไม่ต้องแปลงกลับ)
+const timeZoneName = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, utc) => {
+  const d = new Date();
+  d.setUTCHours(utc, 0, 0, 0);
+  return { utc, local: d.getHours() * 60 + d.getMinutes() };
+})
+  .sort((a, b) => a.local - b.local)
+  .map(({ utc, local }) => ({
+    utc,
+    label: `${String(Math.floor(local / 60)).padStart(2, "0")}:${String(local % 60).padStart(2, "0")}`,
+  }));
+
+const scheduleForm = reactive({ enabled: true, hourUtc: 20, maxCacheGb: 10 });
+const scheduleSaving = ref(false);
+const scheduleError = ref("");
+const scheduleSaved = ref(false);
+
+watch(
+  () => maintenance.value?.schedule,
+  (s) => {
+    if (!s) return;
+    Object.assign(scheduleForm, {
+      enabled: s.enabled,
+      hourUtc: s.hourUtc,
+      maxCacheGb: s.maxCacheGb,
+    });
+  },
+  { immediate: true },
+);
+
+const scheduleDirty = computed(() => {
+  const s = maintenance.value?.schedule;
+  if (!s) return false;
+  return (
+    s.enabled !== scheduleForm.enabled ||
+    s.hourUtc !== scheduleForm.hourUtc ||
+    s.maxCacheGb !== scheduleForm.maxCacheGb
+  );
+});
+
+async function saveSchedule() {
+  scheduleSaving.value = true;
+  scheduleError.value = "";
+  scheduleSaved.value = false;
+  try {
+    const { error } = await api.api.v1.system.maintenance.schedule.put({
+      enabled: scheduleForm.enabled,
+      hourUtc: scheduleForm.hourUtc,
+      maxCacheGb: Math.max(0, Math.floor(Number(scheduleForm.maxCacheGb) || 0)),
+    });
+    if (error) {
+      scheduleError.value = apiErrorMessage(error, "monitoring.cleanup.schedule.failed");
+      return;
+    }
+    await refreshMaintenance();
+    scheduleSaved.value = true;
+  } catch {
+    scheduleError.value = t("common.apiUnreachable");
+  } finally {
+    scheduleSaving.value = false;
+  }
+}
+
+const nextRunLabel = computed(() => {
+  const at = maintenance.value?.schedule.nextRunAt;
+  return at
+    ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+    : "";
+});
+
 /** งานล่าสุดที่จบแล้ว — แสดงผลลัพธ์ครั้งก่อน */
 const lastCleanup = computed(
   () =>
@@ -333,6 +406,9 @@ const lastCleanup = computed(
               </template>
             </i18n-t>
             <span v-if="lastCleanup.summary" class="muted"> ({{ lastCleanup.summary }})</span>
+            <span v-if="lastCleanup.auto" class="badge auto-badge">
+              {{ $t("monitoring.cleanup.auto") }}
+            </span>
           </span>
         </template>
         <template v-else>
@@ -347,11 +423,94 @@ const lastCleanup = computed(
           </span>
         </template>
       </div>
+
+      <!-- ── ตั้งเวลาล้างอัตโนมัติ ── -->
+      <form
+        v-if="maintenance?.schedule"
+        class="stack-sm schedule"
+        @submit.prevent="saveSchedule"
+      >
+        <h3 class="schedule-title">{{ $t("monitoring.cleanup.schedule.title") }}</h3>
+        <label class="check-row">
+          <input v-model="scheduleForm.enabled" type="checkbox" :disabled="scheduleSaving" />
+          <span>{{ $t("monitoring.cleanup.schedule.enabled") }}</span>
+        </label>
+        <div class="schedule-fields">
+          <label>
+            <span>{{ $t("monitoring.cleanup.schedule.time") }}</span>
+            <select
+              v-model.number="scheduleForm.hourUtc"
+              :disabled="scheduleSaving || !scheduleForm.enabled"
+            >
+              <option v-for="opt in HOUR_OPTIONS" :key="opt.utc" :value="opt.utc">
+                {{ opt.label }}
+              </option>
+            </select>
+            <span class="field-hint">
+              {{ $t("monitoring.cleanup.schedule.timeHint", { zone: timeZoneName }) }}
+            </span>
+          </label>
+          <label>
+            <span>{{ $t("monitoring.cleanup.schedule.maxCache") }}</span>
+            <input
+              v-model.number="scheduleForm.maxCacheGb"
+              type="number"
+              min="0"
+              max="1000"
+              step="1"
+              :disabled="scheduleSaving"
+            />
+          </label>
+        </div>
+        <p class="field-hint">{{ $t("monitoring.cleanup.schedule.maxCacheHint") }}</p>
+
+        <p v-if="scheduleError" class="alert alert-bad">
+          <AppIcon name="alert" :size="15" />
+          <span>{{ scheduleError }}</span>
+        </p>
+
+        <div class="row-between wrap">
+          <span class="muted small">
+            {{
+              maintenance.schedule.nextRunAt
+                ? $t("monitoring.cleanup.schedule.next", { time: nextRunLabel })
+                : $t("monitoring.cleanup.schedule.off")
+            }}
+            <template v-if="scheduleSaved && !scheduleDirty">
+              · {{ $t("monitoring.cleanup.schedule.saved") }}
+            </template>
+          </span>
+          <button
+            type="submit"
+            class="secondary"
+            :disabled="scheduleSaving || !scheduleDirty"
+          >
+            <span v-if="scheduleSaving" class="spinner" />
+            {{ $t("monitoring.cleanup.schedule.save") }}
+          </button>
+        </div>
+      </form>
     </section>
   </div>
 </template>
 
 <style scoped>
+.schedule {
+  border-top: 1px solid var(--border);
+  padding-top: var(--s-4);
+}
+.schedule-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.schedule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--s-3);
+}
+.auto-badge {
+  margin-left: var(--s-2);
+}
 .page-head {
   display: flex;
   align-items: flex-start;

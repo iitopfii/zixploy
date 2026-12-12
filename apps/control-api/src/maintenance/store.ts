@@ -6,7 +6,14 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { AppError, ulid } from "@zixploy/shared";
+import {
+  AppError,
+  AUTO_PRUNE_KEY,
+  type AutoPruneSettings,
+  MAINTENANCE,
+  parseAutoPruneSettings,
+  ulid,
+} from "@zixploy/shared";
 
 export type MaintenanceType = "prune_build_cache" | "prune_images" | "prune_all";
 
@@ -30,6 +37,8 @@ export interface MaintenanceJobDto {
   reclaimedBytes: number | null;
   summary: string | null;
   failureMessage: string | null;
+  /** true = ตัวตั้งเวลาเป็นคนสั่ง (0.1.31) ไม่ใช่ผู้ใช้กดเอง */
+  auto: boolean;
   createdAt: number;
   finishedAt: number | null;
 }
@@ -45,6 +54,7 @@ function toDto(row: MaintenanceJobRow): MaintenanceJobDto {
     reclaimedBytes: row.reclaimed_bytes,
     summary: row.summary,
     failureMessage: row.failure_message,
+    auto: row.requested_by === MAINTENANCE.autoRequester,
     createdAt: row.created_at,
     finishedAt: row.finished_at,
   };
@@ -104,4 +114,30 @@ export function recentMaintenance(db: Database, limit = 5): MaintenanceJobDto[] 
     )
     .all(limit)
     .map(toDto);
+}
+
+// ── ตั้งเวลาล้างอัตโนมัติ (0.1.31) ───────────────────────────────────────────────
+
+export function getAutoPrune(db: Database): AutoPruneSettings {
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM system_settings WHERE key = ?")
+    .get(AUTO_PRUNE_KEY);
+  return parseAutoPruneSettings(row?.value);
+}
+
+export function setAutoPrune(db: Database, settings: AutoPruneSettings): AutoPruneSettings {
+  const value = JSON.stringify(parseAutoPruneSettings(JSON.stringify(settings)));
+  db.query(
+    `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(AUTO_PRUNE_KEY, value, Date.now());
+  return getAutoPrune(db);
+}
+
+/** เวลาที่ตัวตั้งเวลาจะสั่งล้างครั้งถัดไป (ms) — null ถ้าปิดอยู่ */
+export function nextAutoPruneAt(settings: AutoPruneSettings, now: number): number | null {
+  if (!settings.enabled) return null;
+  const d = new Date(now);
+  const today = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), settings.hourUtc);
+  return today > now ? today : today + 24 * 60 * 60 * 1000;
 }

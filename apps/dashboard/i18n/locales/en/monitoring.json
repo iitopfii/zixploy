@@ -57,7 +57,21 @@
       "inProgress": "Cleaning. This may take a moment, deploys keep working normally meanwhile.",
       "failed": "Could not start the cleanup",
       "lastDone": "Last cleanup {time}, reclaimed {size}",
-      "lastFailed": "Last cleanup {time} failed: {message}"
+      "lastFailed": "Last cleanup {time} failed: {message}",
+      "auto": "auto",
+      "schedule": {
+        "title": "Automatic cleanup",
+        "enabled": "Clean automatically every day",
+        "time": "Time",
+        "timeHint": "Your local time ({zone})",
+        "maxCache": "Build cache limit (GB)",
+        "maxCacheHint": "When build cache is bigger than this, the least recently used cache is removed first. 0 = no limit (age only). Also applies to the Clean cache button.",
+        "next": "Next run {time}",
+        "off": "Automatic cleanup is off",
+        "save": "Save",
+        "saved": "Saved",
+        "failed": "Could not save the schedule"
+      }
     }
   }
 }

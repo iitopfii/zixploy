@@ -8,6 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { MAINTENANCE } from "@zixploy/shared";
 import { runPrune } from "./prune";
+import { maybeEnqueueAutoPrune, readAutoPrune } from "./schedule";
 import { startSelfUpdate } from "./self-update";
 
 interface JobRow {
@@ -85,6 +86,11 @@ export async function maintenanceLoop(
   while (!signal.aborted) {
     let job: JobRow | null = null;
     try {
+      if (maybeEnqueueAutoPrune(db, Date.now())) onLog("auto prune scheduled");
+    } catch {
+      // DB busy — รอรอบหน้า
+    }
+    try {
       job = claimNext(db, workerId, Date.now());
     } catch {
       // DB busy — รอรอบหน้า
@@ -122,7 +128,11 @@ export async function maintenanceLoop(
         continue;
       }
 
-      const result = await runPrune(claimed.type as Parameters<typeof runPrune>[0]);
+      // เพดานขนาด cache ใช้กับทั้งงานอัตโนมัติและกดเอง — ค่าเดียวที่ admin ตั้งไว้
+      const { maxCacheGb } = readAutoPrune(db);
+      const result = await runPrune(claimed.type as Parameters<typeof runPrune>[0], {
+        maxCacheGb,
+      });
       db.query(
         `UPDATE maintenance_jobs
             SET status = 'done', reclaimed_bytes = ?, summary = ?,

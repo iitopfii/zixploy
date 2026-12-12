@@ -7,6 +7,10 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
+---
+
+## [0.1.29] — 2026-12-12
+
 ### Added
 - **GitHub App แยกตามเจ้าของ** — developer สร้างและเชื่อม GitHub App ของตัวเองได้จากหน้า GitHub
   (เดิมเป็นของ admin เท่านั้น) · คนอื่นไม่เห็น app นั้นจนกว่าเจ้าของหรือ admin จะให้สิทธิ์ผ่านปุ่ม

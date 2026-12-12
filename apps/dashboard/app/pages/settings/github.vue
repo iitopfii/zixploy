@@ -8,6 +8,9 @@
  * 3. Admin ยืนยันบน GitHub → GitHub สร้าง app → redirect กลับมาที่ /apps/callback
  * 4. API exchange code → เก็บ credentials (encrypted) → redirect มาที่หน้านี้
  * 5. Admin กด Install → เลือก account/repos บน GitHub → setup callback
+ *
+ * 0.1.29: developer สร้าง app ของตัวเองได้ · เห็นเฉพาะ app ที่เป็นเจ้าของหรือได้รับสิทธิ์
+ * ปุ่มติดตั้ง/ลบ/ให้สิทธิ์แสดงเฉพาะ app ที่ access = manage (เจ้าของหรือ admin)
  */
 const api = useApi();
 const route = useRoute();
@@ -144,6 +147,9 @@ async function installApp(appId: string) {
     installError.value = t("common.apiUnreachable");
   }
 }
+
+// === ให้สิทธิ์ ===
+const accessApp = ref<{ id: string; name: string } | null>(null);
 
 // === ลบ App ===
 const confirmDeleteId = ref<string | null>(null);
@@ -290,7 +296,17 @@ chmod 600 /etc/zixploy/master.key</pre>
               <div class="app-meta muted small">
                 <span>slug: <code>{{ app.slug }}</code></span>
                 <span>App ID: {{ app.appId }}</span>
-                <span v-if="app.ownerLogin">owner: {{ app.ownerLogin }}</span>
+                <span v-if="app.ownerLogin">GitHub: {{ app.ownerLogin }}</span>
+                <span>
+                  {{
+                    app.ownerUsername
+                      ? $t("github.access.ownedBy", { name: app.ownerUsername })
+                      : $t("github.access.systemApp")
+                  }}
+                </span>
+                <span v-if="app.access === 'use'" class="status status-pending">
+                  {{ $t("github.access.sharedWithYou") }}
+                </span>
               </div>
 
               <!-- installations ของ app นี้ -->
@@ -322,7 +338,11 @@ chmod 600 /etc/zixploy/master.key</pre>
               <p v-else class="muted small no-install">{{ $t("github.apps.notInstalled") }}</p>
             </div>
 
-            <div class="app-actions">
+            <div v-if="app.access === 'manage'" class="app-actions">
+              <button class="secondary small" @click="accessApp = { id: app.id, name: app.name }">
+                <AppIcon name="shield" :size="13" />
+                {{ $t("github.access.share") }}
+              </button>
               <button class="secondary small" @click="installApp(app.id)">
                 {{
                   installationsFor(app.id).length > 0
@@ -352,6 +372,13 @@ chmod 600 /etc/zixploy/master.key</pre>
         </p>
       </div>
     </template>
+
+    <GitHubAppAccessDialog
+      v-if="accessApp"
+      :app-id="accessApp.id"
+      :app-name="accessApp.name"
+      @close="accessApp = null"
+    />
 
     <ConfirmDialog
       :open="confirmDeleteId !== null"

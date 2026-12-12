@@ -10,10 +10,12 @@ const ADMIN_ONLY_PATHS = [
   "/databases",
   "/monitoring",
   "/docker",
-  "/settings/github",
   "/settings/members",
   "/settings/system",
 ];
+
+/** หน้าที่ viewer เข้าไม่ได้ — developer ใช้ได้ (ตรงกับ writerOnly ใน layouts/default.vue) */
+const WRITER_ONLY_PATHS = ["/settings/github"];
 
 export default defineNuxtRouteMiddleware(async (to) => {
   if (import.meta.server) return;
@@ -32,6 +34,13 @@ export default defineNuxtRouteMiddleware(async (to) => {
   if (
     session.value.role !== "admin" &&
     ADMIN_ONLY_PATHS.some((path) => to.path === path || to.path.startsWith(`${path}/`))
+  ) {
+    return navigateTo("/");
+  }
+
+  if (
+    session.value.role === "viewer" &&
+    WRITER_ONLY_PATHS.some((path) => to.path === path || to.path.startsWith(`${path}/`))
   ) {
     return navigateTo("/");
   }

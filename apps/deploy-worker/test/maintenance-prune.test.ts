@@ -57,4 +57,18 @@ Total reclaimed space: 1.234GB
   test("มีช่องว่างระหว่างตัวเลขกับหน่วย", () => {
     expect(parseReclaimed("Total reclaimed space: 2 MB")).toBe(2 * 1000 ** 2);
   });
+
+  test("รูปแบบของ buildx prune: Total:<tab>ยอด", () => {
+    const out =
+      "ID\t\tRECLAIMABLE\tSIZE\t\tLAST ACCESSED\nabc123\ttrue\t1.2GB\t\t9 days ago\nTotal:\t13.2GB\n";
+    expect(parseReclaimed(out)).toBe(Math.round(13.2 * 1000 ** 3));
+  });
+
+  test("buildx prune ที่ไม่มีอะไรให้ลบ: Total: 0B → 0", () => {
+    expect(parseReclaimed("Total:\t0B\n")).toBe(0);
+  });
+
+  test("ไม่หยิบคำว่า Total ที่อยู่กลางบรรทัดอื่น", () => {
+    expect(parseReclaimed("layer Total: 5GB cached\n")).toBe(0);
+  });
 });

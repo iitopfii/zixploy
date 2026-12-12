@@ -36,7 +36,11 @@
       "confirmTitle": "Update Zixploy",
       "confirmMessage": "Update from {current} to {latest}{published}. The system will restart and be unavailable for about 1-2 minutes. Deployed apps keep running and are not touched.",
       "confirmLabel": "Update now",
-      "startFailed": "Could not start the update"
+      "startFailed": "Could not start the update",
+      "checkNow": "Check for updates",
+      "checking": "Checking…",
+      "upToDate": "You're on the latest version",
+      "checkedAt": "Last checked {time}"
     },
     "health": {
       "title": "System status",

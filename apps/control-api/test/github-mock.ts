@@ -158,6 +158,7 @@ export function createMockRegistry(options: MockRegistryOptions = {}): GitHubApp
     name: "Test App",
     htmlUrl: "https://github.com/apps/test-app",
     ownerLogin: "test-org",
+    ownerUserId: null,
     createdAt: 1700000000000,
   };
   const apps = options.apps ?? [defaultApp];
@@ -171,7 +172,7 @@ export function createMockRegistry(options: MockRegistryOptions = {}): GitHubApp
     listApps: () => apps,
     getApp: (id: string) => apps.find((a) => a.id === id) ?? null,
 
-    createManifest(name: string, organization?: string) {
+    createManifest(name: string, organization: string | undefined, _ownerUserId: string) {
       if (!ready) {
         throw new AppError("GITHUB_UNAVAILABLE", "Master key ยังไม่ได้ configure");
       }
@@ -181,7 +182,11 @@ export function createMockRegistry(options: MockRegistryOptions = {}): GitHubApp
       return { action, manifest: JSON.stringify({ name }), state: "mock-state" };
     },
 
-    async completeManifest(_code: string, state: string): Promise<GitHubAppSummary> {
+    async completeManifest(
+      _code: string,
+      state: string,
+      _userId: string,
+    ): Promise<GitHubAppSummary> {
       if (state !== "mock-state") {
         throw new AppError("VALIDATION_ERROR", "manifest state ไม่ถูกต้องหรือหมดอายุ");
       }

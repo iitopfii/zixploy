@@ -12,7 +12,10 @@
  */
 const api = useApi();
 const { t } = useI18n();
-const { isAdmin } = usePermissions();
+const { canWrite } = usePermissions();
+
+/** app ที่ผู้ใช้ติดตั้งเองได้ (เป็นเจ้าของหรือ admin) — app ที่ได้รับสิทธิ์แค่ใช้ ติดตั้งไม่ได้ */
+const manageableApps = computed(() => apps.value.filter((a) => a.access === "manage"));
 
 const {
   data: status,
@@ -99,8 +102,8 @@ const activeInstallations = computed(
           <i18n-t scope="global" keypath="github.masterKey.bodyShort" tag="span">
             <template #file><code>ZIXPLOY_MASTER_KEY_FILE</code></template>
           </i18n-t>
-          <!-- หน้า GitHub Apps settings เป็นของ admin เท่านั้น -->
-          <NuxtLink v-if="isAdmin" to="/settings/github" class="inline-link">
+          <!-- หน้า GitHub Apps settings เปิดให้ developer ขึ้นไป (0.1.29) -->
+          <NuxtLink v-if="canWrite" to="/settings/github" class="inline-link">
             {{ $t("github.masterKey.detailsLink") }}
             <AppIcon name="chevronRight" :size="12" />
           </NuxtLink>
@@ -113,7 +116,7 @@ const activeInstallations = computed(
       <div class="empty">
         <span class="empty-icon"><AppIcon name="github" :size="20" /></span>
         <span class="empty-title">{{ $t("github.apps.empty") }}</span>
-        <template v-if="isAdmin">
+        <template v-if="canWrite">
           <p class="small">{{ $t("github.connect.createHint") }}</p>
           <NuxtLink to="/settings/github" class="btn primary">
             {{ $t("github.apps.create") }}
@@ -130,10 +133,10 @@ const activeInstallations = computed(
         <AppIcon name="alert" :size="15" />
         <span>{{ installError }}</span>
       </p>
-      <!-- ติดตั้ง GitHub App เป็นงานของ admin -->
-      <div v-if="isAdmin" class="actions">
+      <!-- ติดตั้งได้เฉพาะ app ที่เป็นเจ้าของ (หรือ admin) -->
+      <div v-if="manageableApps.length > 0" class="actions">
         <button
-          v-for="app in apps"
+          v-for="app in manageableApps"
           :key="app.id"
           class="primary"
           :disabled="installLoading"
@@ -174,7 +177,7 @@ const activeInstallations = computed(
       </div>
 
       <div class="row wrap">
-        <NuxtLink v-if="isAdmin" to="/settings/github" class="btn secondary small">
+        <NuxtLink v-if="canWrite" to="/settings/github" class="btn secondary small">
           {{ $t("github.connect.manage") }}
         </NuxtLink>
         <button class="ghost small" @click="() => refreshInstallations()">

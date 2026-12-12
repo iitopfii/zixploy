@@ -36,7 +36,11 @@
       "confirmTitle": "อัปเดต Zixploy",
       "confirmMessage": "อัปเดตจาก {current} เป็น {latest}{published} — ระบบจะรีสตาร์ทและใช้ไม่ได้ประมาณ 1-2 นาที แอปที่ deploy ไว้ยังทำงานต่อตามปกติ ไม่ถูกแตะ",
       "confirmLabel": "อัปเดตเลย",
-      "startFailed": "สั่งอัปเดตไม่สำเร็จ"
+      "startFailed": "สั่งอัปเดตไม่สำเร็จ",
+      "checkNow": "ตรวจหาอัปเดต",
+      "checking": "กำลังตรวจ…",
+      "upToDate": "ใช้เวอร์ชันล่าสุดอยู่แล้ว",
+      "checkedAt": "ตรวจล่าสุด {time}"
     },
     "health": {
       "title": "สถานะระบบ",

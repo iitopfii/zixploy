@@ -75,10 +75,9 @@ export function requiredAccess(method: string, pathname: string): Access {
       return { kind: "deployment", deploymentId: b, write };
 
     case "github":
-      // เลือก repo/branch ตอนตั้ง source ของโปรเจกต์
-      if (!write && (b === "installations" || b === "branches")) return DEVELOPER;
-      if (!write && b === "apps" && !c) return DEVELOPER;
-      return ADMIN;
+      // developer สร้าง/เชื่อม GitHub App ของตัวเองได้ (0.1.29) — handler ตรวจสิทธิ์ราย app ต่อ
+      // (github/access.ts): เจ้าของ/admin จัดการ · คนที่ได้รับสิทธิ์ใช้ · คนอื่นไม่เห็น
+      return DEVELOPER;
 
     case "registries":
       // เลือก registry ให้ component (รายการไม่มี credential)

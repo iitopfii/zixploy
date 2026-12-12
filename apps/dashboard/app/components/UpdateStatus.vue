@@ -19,6 +19,35 @@ const errorMsg = ref("");
 const confirmUpdate = ref(false);
 
 /**
+ * ตรวจทันทีโดยข้าม cache 30 นาทีของ server — สำหรับคนที่รู้ว่ามี release ใหม่แล้ว
+ * ไม่อยากรอรอบตรวจอัตโนมัติ · ผลที่ไม่มีอัปเดตแสดงข้อความสั้น ๆ ให้รู้ว่าตรวจแล้วจริง
+ */
+const checking = ref(false);
+const justChecked = ref(false);
+let justCheckedTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function checkNow() {
+  checking.value = true;
+  errorMsg.value = "";
+  justChecked.value = false;
+  try {
+    const res = await api.api.v1.system.version.get({ query: { refresh: "true" } });
+    if (res.error) {
+      errorMsg.value = apiErrorMessage(res.error, "system.update.checkFailed");
+      return;
+    }
+    data.value = res.data;
+    justChecked.value = true;
+    if (justCheckedTimer) clearTimeout(justCheckedTimer);
+    justCheckedTimer = setTimeout(() => (justChecked.value = false), 8_000);
+  } catch {
+    errorMsg.value = t("common.apiUnreachable");
+  } finally {
+    checking.value = false;
+  }
+}
+
+/**
  * ระหว่างอัปเดต container ทั้งหมดถูก recreate — API จะขาดช่วงหลายสิบวินาที
  * poll ต่อไปเรื่อย ๆ โดยไม่ถือว่า error คือความล้มเหลว จนกว่าจะกลับมาพร้อมเวอร์ชันใหม่
  */
@@ -44,7 +73,10 @@ onMounted(() => {
     },
     { immediate: true },
   );
-  onUnmounted(() => timer && clearInterval(timer));
+  onUnmounted(() => {
+    if (timer) clearInterval(timer);
+    if (justCheckedTimer) clearTimeout(justCheckedTimer);
+  });
 });
 
 async function startUpdate() {
@@ -88,10 +120,28 @@ async function startUpdate() {
 
     <p v-if="errorMsg" class="tiny bad-text err">{{ errorMsg }}</p>
 
-    <p class="version tiny muted" :title="data.error ?? undefined">
-      Version {{ data.current }}
-      <span v-if="data.error" class="warn-text">· {{ $t("system.update.checkFailed") }}</span>
+    <p v-if="justChecked && !data.updateAvailable && !data.error" class="tiny ok-text center">
+      {{ $t("system.update.upToDate") }}
     </p>
+
+    <div class="version-row">
+      <p class="version tiny muted" :title="data.error ?? undefined">
+        Version {{ data.current }}
+        <span v-if="data.error" class="warn-text">· {{ $t("system.update.checkFailed") }}</span>
+      </p>
+      <button
+        v-if="!updating"
+        type="button"
+        class="check-btn"
+        :class="{ spinning: checking }"
+        :disabled="checking"
+        :title="`${$t('system.update.checkNow')} · ${$t('system.update.checkedAt', { time: timeAgo(data.checkedAt) })}`"
+        :aria-label="checking ? $t('system.update.checking') : $t('system.update.checkNow')"
+        @click="checkNow"
+      >
+        <AppIcon name="refresh" :size="12" />
+      </button>
+    </div>
 
     <ConfirmDialog
       :open="confirmUpdate"
@@ -150,8 +200,41 @@ async function startUpdate() {
   color: var(--info);
 }
 
+.version-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+}
 .version {
   text-align: center;
+}
+.center {
+  text-align: center;
+}
+.check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+.check-btn:hover:not(:disabled) {
+  opacity: 1;
+  background: transparent;
+}
+.check-btn.spinning :deep(svg) {
+  animation: check-spin 0.9s linear infinite;
+}
+@keyframes check-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .err {
   line-height: 1.4;

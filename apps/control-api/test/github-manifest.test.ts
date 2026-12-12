@@ -210,20 +210,27 @@ function setupRegistry(masterKeys: Awaited<ReturnType<typeof testKeys>> | null) 
     masterKeys,
     manifestFetch,
   });
+  // เจ้าของ app ต้องมีอยู่จริง (FK github_apps.owner_user_id)
+  const now = Date.now();
+  db.query(
+    "INSERT INTO users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, 'x', 'developer', ?, ?)",
+  ).run(OWNER, "owner", now, now);
   return { db, registry };
 }
+
+const OWNER = "01JBQZX00000000000000OWNER";
 
 describe("RealGitHubAppRegistry — manifest lifecycle", () => {
   test("ไม่มี master key → isReady false, createManifest โยน GITHUB_UNAVAILABLE", async () => {
     const { registry } = setupRegistry(null);
     expect(registry.isReady()).toBe(false);
-    expect(() => registry.createManifest("App")).toThrow(AppError);
+    expect(() => registry.createManifest("App", undefined, OWNER)).toThrow(AppError);
   });
 
   test("มี master key → createManifest คืน form + state", async () => {
     const { registry } = setupRegistry(await testKeys());
     expect(registry.isReady()).toBe(true);
-    const form = registry.createManifest("My App");
+    const form = registry.createManifest("My App", undefined, OWNER);
     expect(form.action).toContain("github.com/settings/apps/new");
     expect(typeof form.state).toBe("string");
     expect(form.state.length).toBeGreaterThan(10);
@@ -231,22 +238,35 @@ describe("RealGitHubAppRegistry — manifest lifecycle", () => {
 
   test("ชื่อ app ยาวเกิน 34 ตัวอักษร → VALIDATION_ERROR", async () => {
     const { registry } = setupRegistry(await testKeys());
-    expect(() => registry.createManifest("x".repeat(35))).toThrow(AppError);
+    expect(() => registry.createManifest("x".repeat(35), undefined, OWNER)).toThrow(AppError);
+  });
+
+  test("คนอื่นเอา state ไปรับ app ไม่ได้ — ต้องเป็นคนที่เริ่ม manifest", async () => {
+    const { registry } = setupRegistry(await testKeys());
+    const form = registry.createManifest("My App", undefined, OWNER);
+    await expect(
+      registry.completeManifest("code123", form.state, "01JBQZX0000000000000000OTHER"),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    // state ยังไม่ถูกใช้ — เจ้าของตัวจริงทำต่อได้
+    const created = await registry.completeManifest("code123", form.state, OWNER);
+    expect(created.ownerUserId).toBe(OWNER);
   });
 
   test("ชื่อ app ว่าง → VALIDATION_ERROR", async () => {
     const { registry } = setupRegistry(await testKeys());
-    expect(() => registry.createManifest("   ")).toThrow(AppError);
+    expect(() => registry.createManifest("   ", undefined, OWNER)).toThrow(AppError);
   });
 
   test("completeManifest → app ถูกเก็บใน DB พร้อม credentials ที่ encrypted", async () => {
     const keys = await testKeys();
     const { db, registry } = setupRegistry(keys);
 
-    const form = registry.createManifest("My App");
-    const created = await registry.completeManifest("code123", form.state);
+    const form = registry.createManifest("My App", undefined, OWNER);
+    const created = await registry.completeManifest("code123", form.state, OWNER);
 
     expect(created.appId).toBe(987654);
+    expect(created.ownerUserId).toBe(OWNER);
+    expect(registry.getApp(created.id)?.ownerUserId).toBe(OWNER);
     expect(created.slug).toBe("my-zixploy");
 
     // ตรวจว่า DB เก็บ ciphertext ไม่ใช่ plaintext
@@ -291,24 +311,24 @@ describe("RealGitHubAppRegistry — manifest lifecycle", () => {
 
   test("state ใช้ได้ครั้งเดียว — ใช้ซ้ำ → VALIDATION_ERROR", async () => {
     const { registry } = setupRegistry(await testKeys());
-    const form = registry.createManifest("My App");
-    await registry.completeManifest("code123", form.state);
-    await expect(registry.completeManifest("code456", form.state)).rejects.toMatchObject({
+    const form = registry.createManifest("My App", undefined, OWNER);
+    await registry.completeManifest("code123", form.state, OWNER);
+    await expect(registry.completeManifest("code456", form.state, OWNER)).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
   });
 
   test("state ที่ไม่เคยสร้าง → VALIDATION_ERROR", async () => {
     const { registry } = setupRegistry(await testKeys());
-    await expect(registry.completeManifest("code", "never-issued")).rejects.toMatchObject({
+    await expect(registry.completeManifest("code", "never-issued", OWNER)).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
   });
 
   test("listApps/getApp คืน summary ที่ไม่มี secret ใดๆ", async () => {
     const { registry } = setupRegistry(await testKeys());
-    const form = registry.createManifest("My App");
-    const created = await registry.completeManifest("code", form.state);
+    const form = registry.createManifest("My App", undefined, OWNER);
+    const created = await registry.completeManifest("code", form.state, OWNER);
 
     const apps = registry.listApps();
     expect(apps).toHaveLength(1);
@@ -323,8 +343,8 @@ describe("RealGitHubAppRegistry — manifest lifecycle", () => {
 
   test("getWebhookSecret → decrypt คืนค่าเดิม", async () => {
     const { registry } = setupRegistry(await testKeys());
-    const form = registry.createManifest("My App");
-    const created = await registry.completeManifest("code", form.state);
+    const form = registry.createManifest("My App", undefined, OWNER);
+    const created = await registry.completeManifest("code", form.state, OWNER);
 
     expect(await registry.getWebhookSecret(created.id)).toBe("secret-webhook-value");
     expect(await registry.getWebhookSecret("nonexistent")).toBeNull();
@@ -337,8 +357,8 @@ describe("RealGitHubAppRegistry — manifest lifecycle", () => {
 
   test("getInstallUrl ใช้ slug ของ app", async () => {
     const { registry } = setupRegistry(await testKeys());
-    const form = registry.createManifest("My App");
-    const created = await registry.completeManifest("code", form.state);
+    const form = registry.createManifest("My App", undefined, OWNER);
+    const created = await registry.completeManifest("code", form.state, OWNER);
 
     expect(registry.getInstallUrl(created.id)).toBe(
       "https://github.com/apps/my-zixploy/installations/new",
@@ -350,8 +370,8 @@ describe("RealGitHubAppRegistry — manifest lifecycle", () => {
 describe("RealGitHubAppRegistry — deleteApp", () => {
   test("ลบ app → installations ถูก mark deleted และ auto_deploy ปิด", async () => {
     const { db, registry } = setupRegistry(await testKeys());
-    const form = registry.createManifest("My App");
-    const created = await registry.completeManifest("code", form.state);
+    const form = registry.createManifest("My App", undefined, OWNER);
+    const created = await registry.completeManifest("code", form.state, OWNER);
 
     // สร้าง installation + project ที่ใช้ app นี้
     const now = Date.now();

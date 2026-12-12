@@ -28,6 +28,8 @@ export interface GitHubAppSummary {
   name: string;
   htmlUrl: string;
   ownerLogin: string | null;
+  /** user ใน Zixploy ที่สร้าง app — null = app ของระบบ (ก่อน 0.1.29) หรือเจ้าของถูกลบ */
+  ownerUserId: string | null;
   createdAt: number;
 }
 
@@ -36,10 +38,17 @@ export interface GitHubAppRegistry {
   isReady(): boolean;
   listApps(): GitHubAppSummary[];
   getApp(id: string): GitHubAppSummary | null;
-  /** สร้าง manifest form สำหรับ browser POST ไป GitHub */
-  createManifest(appName: string, organization?: string): ManifestForm & { state: string };
-  /** exchange code + ตรวจ state → เก็บ app encrypted ลง DB */
-  completeManifest(code: string, state: string): Promise<GitHubAppSummary>;
+  /** สร้าง manifest form สำหรับ browser POST ไป GitHub — ownerUserId = คนที่จะเป็นเจ้าของ app */
+  createManifest(
+    appName: string,
+    organization: string | undefined,
+    ownerUserId: string,
+  ): ManifestForm & { state: string };
+  /**
+   * exchange code + ตรวจ state → เก็บ app encrypted ลง DB
+   * userId ต้องเป็นคนเดียวกับที่เริ่ม manifest — กันคนอื่นเอา state ไปรับ app เป็นของตัวเอง
+   */
+  completeManifest(code: string, state: string, userId: string): Promise<GitHubAppSummary>;
   /** ลบ app + mark installations deleted + ปิด auto_deploy ของ projects ที่เกี่ยวข้อง */
   deleteApp(id: string): void;
   /** install URL ของ app นี้ */
@@ -61,6 +70,7 @@ interface AppRow {
   name: string;
   html_url: string;
   owner_login: string | null;
+  owner_user_id: string | null;
   client_id: string;
   pem_ciphertext: Uint8Array;
   webhook_secret_ciphertext: Uint8Array;
@@ -69,7 +79,7 @@ interface AppRow {
 }
 
 const APP_COLUMNS =
-  "id, app_id, slug, name, html_url, owner_login, client_id, pem_ciphertext, webhook_secret_ciphertext, created_at, updated_at";
+  "id, app_id, slug, name, html_url, owner_login, owner_user_id, client_id, pem_ciphertext, webhook_secret_ciphertext, created_at, updated_at";
 
 function toSummary(row: AppRow): GitHubAppSummary {
   return {
@@ -79,6 +89,7 @@ function toSummary(row: AppRow): GitHubAppSummary {
     name: row.name,
     htmlUrl: row.html_url,
     ownerLogin: row.owner_login,
+    ownerUserId: row.owner_user_id,
     createdAt: row.created_at,
   };
 }
@@ -86,6 +97,7 @@ function toSummary(row: AppRow): GitHubAppSummary {
 /** Pending manifest state — one-time token, TTL 15 นาที */
 interface PendingManifest {
   rowId: string;
+  ownerUserId: string;
   createdAt: number;
 }
 
@@ -140,7 +152,11 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
     return row ? toSummary(row) : null;
   }
 
-  createManifest(appName: string, organization?: string): ManifestForm & { state: string } {
+  createManifest(
+    appName: string,
+    organization: string | undefined,
+    ownerUserId: string,
+  ): ManifestForm & { state: string } {
     this.requireMasterKeys();
 
     const trimmed = appName.trim();
@@ -166,7 +182,7 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
     // generate row ID ล่วงหน้า — ฝังใน webhook/setup URL ก่อนที่ app จะถูกสร้างจริง
     const rowId = ulid();
     const state = crypto.randomUUID();
-    this.pendingManifests.set(state, { rowId, createdAt: now });
+    this.pendingManifests.set(state, { rowId, ownerUserId, createdAt: now });
 
     const form = buildManifestForm({
       appName: trimmed,
@@ -179,11 +195,15 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
     return { ...form, state };
   }
 
-  async completeManifest(code: string, state: string): Promise<GitHubAppSummary> {
+  async completeManifest(code: string, state: string, userId: string): Promise<GitHubAppSummary> {
     const masterKeys = this.requireMasterKeys();
 
     const pending = this.pendingManifests.get(state);
-    if (!pending || Date.now() - pending.createdAt > MANIFEST_STATE_TTL_MS) {
+    if (
+      !pending ||
+      pending.ownerUserId !== userId ||
+      Date.now() - pending.createdAt > MANIFEST_STATE_TTL_MS
+    ) {
       throw new AppError("VALIDATION_ERROR", {
         th: "manifest state ไม่ถูกต้องหรือหมดอายุ — เริ่มสร้าง app ใหม่",
         en: "Manifest state is invalid or expired. Start creating the app again",
@@ -217,10 +237,10 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
     this.db
       .query(
         `INSERT INTO github_apps
-          (id, app_id, slug, name, html_url, owner_login, client_id,
+          (id, app_id, slug, name, html_url, owner_login, owner_user_id, client_id,
            pem_ciphertext, webhook_secret_ciphertext, client_secret_ciphertext,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         rowId,
@@ -229,6 +249,7 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
         conversion.name,
         conversion.htmlUrl,
         conversion.ownerLogin,
+        userId,
         conversion.clientId,
         pemCiphertext,
         webhookSecretCiphertext,
@@ -251,6 +272,7 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
       name: conversion.name,
       htmlUrl: conversion.htmlUrl,
       ownerLogin: conversion.ownerLogin,
+      ownerUserId: userId,
       createdAt: now,
     };
   }
@@ -279,6 +301,7 @@ export class RealGitHubAppRegistry implements GitHubAppRegistry {
          WHERE github_app_id = ?`,
       )
       .run(now, id);
+    this.db.query("DELETE FROM github_app_grants WHERE app_id = ?").run(id);
     this.db.query("DELETE FROM github_apps WHERE id = ?").run(id);
 
     this.serviceCache.delete(id);

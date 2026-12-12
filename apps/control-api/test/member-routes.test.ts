@@ -118,7 +118,7 @@ describe("requiredAccess — นโยบายกลาง", () => {
       kind: "role",
       min: "admin",
     });
-    expect(requiredAccess("POST", "/api/v1/projects")).toEqual({ kind: "role", min: "admin" });
+    expect(requiredAccess("POST", "/api/v1/projects")).toEqual({ kind: "role", min: "developer" });
     expect(requiredAccess("GET", "/api/v1/projects/")).toEqual({ kind: "authenticated" });
   });
 
@@ -194,11 +194,33 @@ describe("สิทธิ์ตาม role และสมาชิกโปร�
     expect((await json(ok)).name).toBe("renamed");
   });
 
-  test("สร้างและ archive โปรเจกต์ = admin เท่านั้น", async () => {
-    const { admin, dev, mine } = await setup();
-    expect((await dev("/projects", body({ name: "new" }))).status).toBe(403);
+  test("developer สร้างโปรเจกต์ได้ และเป็นสมาชิกของโปรเจกต์นั้นทันที", async () => {
+    const { db, dev, devId } = await setup();
+    const res = await dev("/projects", body({ name: "dev-made" }));
+    expect(res.status).toBe(201);
+    const created = await json(res);
+    expect((await dev(`/projects/${created.id}`)).status).toBe(200);
+    expect((await dev(`/projects/${created.id}`, patch({ name: "dev-renamed" }))).status).toBe(200);
+    const names = (await json(await dev("/projects"))).items.map((p: { name: string }) => p.name);
+    expect(names).toContain("dev-renamed");
+    const member = db
+      .query("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?")
+      .get(created.id, devId);
+    expect(member).not.toBeNull();
+  });
+
+  test("viewer สร้างโปรเจกต์ไม่ได้ · archive = admin เท่านั้น · admin ไม่ถูกเพิ่มเป็นสมาชิก", async () => {
+    const { db, admin, dev, viewer, mine } = await setup();
+    expect((await viewer("/projects", body({ name: "new" }))).status).toBe(403);
     expect((await dev(`/projects/${mine}/archive`, { method: "POST" })).status).toBe(403);
-    expect((await admin("/projects", body({ name: "new" }))).status).toBe(201);
+    const res = await admin("/projects", body({ name: "new" }));
+    expect(res.status).toBe(201);
+    const count = db
+      .query<{ n: number }, [string]>(
+        "SELECT count(*) AS n FROM project_members WHERE project_id = ?",
+      )
+      .get((await json(res)).id);
+    expect(count?.n).toBe(0);
   });
 
   test("ส่วนของระบบ: developer/viewer เข้าไม่ได้", async () => {
@@ -284,6 +306,21 @@ describe("จัดการสมาชิก", () => {
       "dev",
       "viewer",
     ]);
+  });
+
+  test("เพิ่มสมาชิกโดยไม่เลือกโปรเจกต์ได้", async () => {
+    const { admin } = await setup();
+    const empty = await admin(
+      "/members",
+      body({ username: "nopro1", password: PASSWORD, role: "developer", projectIds: [] }),
+    );
+    expect(empty.status).toBe(201);
+    expect((await json(empty)).projectIds).toEqual([]);
+    const omitted = await admin(
+      "/members",
+      body({ username: "nopro2", password: PASSWORD, role: "viewer" }),
+    );
+    expect(omitted.status).toBe(201);
   });
 
   test("username ซ้ำ, role ผิด, project ไม่มีจริง → 400", async () => {

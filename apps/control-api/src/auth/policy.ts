@@ -15,6 +15,7 @@ import {
  * "admin เท่านั้น" (fail-closed) ไม่ใช่เปิดให้ทุกคน
  *
  * กฎ:
+ *   - POST /projects          developer ขึ้นไป (คนสร้างกลายเป็นสมาชิก)
  *   - /projects/:id/...       GET = สมาชิกของโปรเจกต์ (viewer ขึ้นไป) · อื่น ๆ = developer ที่เป็นสมาชิก
  *   - /deployments/:id/...    เหมือนกัน โดยหาโปรเจกต์จาก deployment
  *   - รายการที่ developer ต้องใช้ตอนตั้งค่าโปรเจกต์ (repo, branch, registry, managed service) อ่านได้
@@ -64,8 +65,9 @@ export function requiredAccess(method: string, pathname: string): Access {
       return AUTHENTICATED;
 
     case "projects":
-      // รายการโปรเจกต์: handler กรองตามสมาชิกเอง · สร้างโปรเจกต์ = admin
-      if (!b) return write ? ADMIN : AUTHENTICATED;
+      // รายการโปรเจกต์: handler กรองตามสมาชิกเอง · สร้างโปรเจกต์ = developer ขึ้นไป
+      // (0.1.30 — handler เพิ่มคนสร้างเป็นสมาชิกให้อัตโนมัติ)
+      if (!b) return write ? DEVELOPER : AUTHENTICATED;
       // สมาชิกของโปรเจกต์ และ archive = admin
       if (c === "members" || c === "archive") return ADMIN;
       return { kind: "project", projectId: b, write };

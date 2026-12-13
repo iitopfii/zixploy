@@ -19,7 +19,7 @@
  * named volume ต่อ component (0.1.24): volumes.component_id — ดู loadComponentVolumes
  * volume ร่วมหลาย component (0.1.32): volume_mounts — Docker volume เดียว mount หลาย container
  * build arg/secret ต่อ component (0.1.25): env scope build/both ของ project + ของ component (component ชนะ)
- * image cleanup ข้ามไปก่อน (Phase D/F) — กันลบ image ผิดตัว ปลอดภัยกว่าลบมั่ว
+ * image cleanup (0.1.34): cleanupProjectImages หลัง succeeded — keep set ใช้ deployment_id ของ N ตัวล่าสุด
  *
  * ทุก dependency ฉีดเข้ามาเป็นพารามิเตอร์ (เหมือน build.ts) เพื่อ unit-test ได้โดยไม่ต้องมี Docker จริง
  */
@@ -64,6 +64,7 @@ import {
   createWorkspace,
   removeWorkspace,
 } from "../workspace";
+import { cleanupProjectImages } from "./cleanup";
 import {
   type DeployComponent,
   loadDeployComponents,
@@ -701,6 +702,17 @@ export async function runComposePipeline(
     }
     transitionDeployment(db, deploymentId, "succeeded");
     setProjectStatus(db, job.projectId, "running");
+
+    // retention cleanup best-effort (0.1.34) — เหมือน build.ts: deploy สำเร็จแล้วไม่ว่า cleanup จะเป็นอย่างไร
+    // ลบเฉพาะ image ที่ Zixploy build เอง (platform.managed + project label) — image ที่ pull มา
+    // (component แบบ image เช่น postgres/redis) ไม่มี label นี้จึงไม่ถูกแตะ
+    try {
+      await cleanupProjectImages({ db, docker, projectId: job.projectId, onLog: safeLog });
+    } catch (err) {
+      onLog(
+        `retention cleanup ล้มเหลว (ไม่กระทบผลลัพธ์ deploy นี้): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     return { outcome: "done" };
   } catch (err) {
     const code = deployTimeout.timedOut()

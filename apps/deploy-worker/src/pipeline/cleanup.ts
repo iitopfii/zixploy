@@ -34,17 +34,41 @@ export interface CleanupResult {
 }
 
 interface KeepRow {
+  id: string;
   image_tag: string | null;
 }
 
-/** image_tag ของ deployment ที่ succeeded ล่าสุด N รายการของ project — ต้องเก็บไว้เสมอ ไม่ลบ */
-function loadKeepSet(db: Database, projectId: string, keepCount: number): Set<string> {
+interface KeepSet {
+  /** image ref ที่ต้องเก็บ — deployments.image_tag (single) + deployment_containers.image_tag (compose) */
+  tags: Set<string>;
+  /** id ของ N deployment ล่าสุด — เทียบกับ label platform.deployment_id บน image (compose บันทึก image_tag เป็น null) */
+  deploymentIds: Set<string>;
+}
+
+/**
+ * keep set ของ N deployment ที่ succeeded ล่าสุดของ project — ต้องเก็บไว้เสมอ ไม่ลบ
+ * นับ N จาก deployment ทุกแบบ (0.1.34) — ก่อนหน้านี้กรอง image_tag IS NOT NULL ทำให้ deployment แบบ
+ * compose (orchestrate.ts) ไม่ถูกนับเลย เพราะ image อยู่ใน deployment_containers ต่อ component แทน
+ */
+function loadKeepSet(db: Database, projectId: string, keepCount: number): KeepSet {
   const rows = db
     .query<KeepRow, [string, number]>(
-      "SELECT image_tag FROM deployments WHERE project_id = ? AND status = 'succeeded' AND image_tag IS NOT NULL ORDER BY finished_at DESC LIMIT ?",
+      "SELECT id, image_tag FROM deployments WHERE project_id = ? AND status = 'succeeded' ORDER BY finished_at DESC LIMIT ?",
     )
     .all(projectId, keepCount);
-  return new Set(rows.map((r) => r.image_tag).filter((tag): tag is string => tag != null));
+  const tags = new Set<string>();
+  const deploymentIds = new Set<string>();
+  const containerTags = db.query<{ image_tag: string | null }, [string]>(
+    "SELECT image_tag FROM deployment_containers WHERE deployment_id = ?",
+  );
+  for (const row of rows) {
+    deploymentIds.add(row.id);
+    if (row.image_tag) tags.add(row.image_tag);
+    for (const c of containerTags.all(row.id)) {
+      if (c.image_tag) tags.add(c.image_tag);
+    }
+  }
+  return { tags, deploymentIds };
 }
 
 /**
@@ -55,7 +79,7 @@ function loadKeepSet(db: Database, projectId: string, keepCount: number): Set<st
 export async function cleanupProjectImages(params: CleanupParams): Promise<CleanupResult> {
   const { db, docker, projectId, keepCount = IMAGE_RETENTION_KEEP_COUNT, onLog } = params;
 
-  const keepTags = loadKeepSet(db, projectId, keepCount);
+  const keep = loadKeepSet(db, projectId, keepCount);
 
   // double-check นอกเหนือจาก DB: container ไหนก็ตาม (running หรือ stopped ที่ยังไม่ถูกลบ) ของ
   // project นี้อ้างอิง image ไหนอยู่ — ห้ามลบ image นั้นไม่ว่า DB จะว่าอย่างไร
@@ -73,7 +97,7 @@ export async function cleanupProjectImages(params: CleanupParams): Promise<Clean
   for (const img of images) {
     const ref = `${img.Repository}:${img.Tag}`;
 
-    if (keepTags.has(ref)) {
+    if (keep.tags.has(ref)) {
       skipped.push(ref);
       continue;
     }
@@ -93,6 +117,12 @@ export async function cleanupProjectImages(params: CleanupParams): Promise<Clean
       onLog(
         `ข้าม image ${ref} — platform.project_id ไม่ตรงตอน re-verify (${labelProjectId ?? "ไม่มี"} ≠ ${projectId})`,
       );
+      skipped.push(ref);
+      continue;
+    }
+    // image ของ deployment ที่อยู่ใน keep set (compose: image ต่อ component มี label deployment_id)
+    const labelDeploymentId = info.Config.Labels?.[LABELS.deploymentId];
+    if (labelDeploymentId && keep.deploymentIds.has(labelDeploymentId)) {
       skipped.push(ref);
       continue;
     }

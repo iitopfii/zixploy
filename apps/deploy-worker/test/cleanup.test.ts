@@ -129,6 +129,67 @@ describe("cleanupProjectImages — retention (keep N ล่าสุด)", () =>
   });
 });
 
+describe("cleanupProjectImages — deployment แบบ compose (0.1.34)", () => {
+  test("image_tag เป็น null: นับ N จากทุก deployment, เก็บตาม label deployment_id และ deployment_containers", async () => {
+    const db = makeDb();
+    const projectId = insertProject(db);
+    const repo = `zixploy/${projectId.toLowerCase()}`;
+    const singleTag = `${repo}:single-old`;
+    // เก่าสุด: deployment แบบ single ที่มี image_tag — ต้องหลุด keep set เมื่อมี compose ใหม่กว่า 3 ตัว
+    insertSucceededDeployment(db, projectId, singleTag, 1000);
+    const compose = [1, 2, 3].map((i) => {
+      const id = ulid();
+      const t = 1000 + i * 10;
+      db.query(
+        `INSERT INTO deployments (id, project_id, status, trigger, commit_sha, queued_at, finished_at, created_at, updated_at)
+         VALUES (?, ?, 'succeeded', 'manual', ?, ?, ?, ?, ?)`,
+      ).run(id, projectId, "a".repeat(40), t, t, t, t);
+      return id;
+    });
+    // image ที่ deployment ล่าสุดใช้ซ้ำจาก deployment เก่า (label deployment_id เก่า) — เก็บผ่าน deployment_containers
+    const reusedTag = `${repo}:reused`;
+    const componentId = ulid();
+    const now = Date.now();
+    db.query(
+      `INSERT INTO project_components (id, project_id, name, role, source_kind, position, enabled, created_at, updated_at)
+       VALUES (?, ?, 'app', 'app', 'build', 0, 1, ?, ?)`,
+    ).run(componentId, projectId, now, now);
+    db.query(
+      `INSERT INTO deployment_containers (deployment_id, component_id, container_id, image_tag, status, started_at)
+       VALUES (?, ?, 'cid', ?, 'running', ?)`,
+    ).run(compose[2] as string, componentId, reusedTag, now);
+
+    const labelOf: Record<string, string> = {
+      [singleTag]: "01JSINGLEDEPLOY0000000001",
+      [reusedTag]: "01JREUSEDDEPLOY0000000001",
+      [`${repo}:c1`]: compose[0] as string,
+      [`${repo}:c3`]: compose[2] as string,
+    };
+    const docker = mockDocker({
+      listImagesByLabel: async () => Object.keys(labelOf).map(imgFromRef),
+      inspectImage: async (ref: string) => ({
+        Id: `sha256:${ref}`,
+        RepoDigests: [],
+        Config: {
+          Labels: { "platform.project_id": projectId, "platform.deployment_id": labelOf[ref] },
+        },
+      }),
+    });
+
+    const result = await cleanupProjectImages({
+      // biome-ignore lint/suspicious/noExplicitAny: mock
+      db: db as any,
+      docker: docker as unknown as Parameters<typeof cleanupProjectImages>[0]["docker"],
+      projectId,
+      keepCount: 3,
+      onLog: () => {},
+    });
+
+    expect(result.removed).toEqual([singleTag]);
+    expect(result.skipped.sort()).toEqual([reusedTag, `${repo}:c1`, `${repo}:c3`].sort());
+  });
+});
+
 describe("cleanupProjectImages — double-check container ยังใช้อยู่", () => {
   test("image เก่ากว่า keep set แต่มี container (แม้ stopped) อ้างอิงอยู่ → skip ไม่ลบ", async () => {
     const db = makeDb();

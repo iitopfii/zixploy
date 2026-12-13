@@ -203,6 +203,11 @@ function mockDocker(overrides: Partial<Record<string, unknown>> = {}) {
     createVolume: record("createVolume", async () => undefined),
     startContainer: record("startContainer", async () => undefined),
     stopContainer: record("stopContainer", async () => undefined),
+    // retention cleanup (0.1.34) — default ไม่มี image เก่า
+    listContainersByLabel: record("listContainersByLabel", async () => []),
+    listImagesByLabel: record("listImagesByLabel", async () => []),
+    inspectImage: record("inspectImage", async () => null),
+    removeImage: record("removeImage", async () => undefined),
     ...overrides,
   };
   return docker;
@@ -1122,6 +1127,148 @@ describe("runComposePipeline — activate over old generation", () => {
       (c) => c.method === "removeNetwork" && String(c.args[0]).includes(prevDepId.toLowerCase()),
     );
     expect(removedOldNet).toBe(true);
+  });
+});
+
+describe("runComposePipeline — image retention cleanup (0.1.34)", () => {
+  /** deployment compose ที่ succeeded แล้ว (image_tag = null เหมือนของจริง) — finishedAt คุมลำดับ */
+  function insertOldComposeDeployment(db: Db, projectId: string, finishedAt: number): string {
+    const id = ulid();
+    db.query(
+      `INSERT INTO deployments (id, project_id, status, trigger, commit_sha, queued_at, finished_at, created_at, updated_at)
+       VALUES (?, ?, 'succeeded', 'manual', ?, ?, ?, ?, ?)`,
+    ).run(id, projectId, "b".repeat(40), finishedAt, finishedAt, finishedAt, finishedAt);
+    return id;
+  }
+
+  test("ลบ image ของ deployment ที่เก่ากว่า 3 ตัวล่าสุด (เทียบ label deployment_id) ไม่แตะ image ที่ pull มา", async () => {
+    const db = makeDb();
+    const projectId = insertComposeProject(db);
+    const app = insertComponent(db, projectId, { name: "app", sourceKind: "build", position: 0 });
+    insertComponent(db, projectId, {
+      name: "cache",
+      sourceKind: "image",
+      imageRef: "redis:7-alpine",
+      position: 1,
+    });
+    const base = Date.now() - 100_000;
+    // เก่า → ใหม่: d1, d2, d3, d4 — หลัง deploy ใหม่ (d5) keep = d5, d4, d3 → ลบของ d1, d2
+    const old = [0, 1, 2, 3].map((i) => insertOldComposeDeployment(db, projectId, base + i * 1000));
+    const deploymentId = insertDeployment(db, projectId);
+
+    const repo = `zixploy/${projectId.toLowerCase()}-${app.toLowerCase()}`;
+    const refOf = (depId: string) => `${repo}:bbbbbbb-${depId.toLowerCase()}`;
+    const labelsByRef = new Map(
+      [...old, deploymentId].map((d) => [
+        refOf(d),
+        {
+          "platform.managed": "true",
+          "platform.project_id": projectId,
+          "platform.deployment_id": d,
+          "platform.component_id": app,
+        },
+      ]),
+    );
+    let listFilter: Record<string, string> = {};
+    const docker = mockDocker({
+      listImagesByLabel: async (filter: Record<string, string>) => {
+        listFilter = filter;
+        return [...labelsByRef.keys()].map((ref) => {
+          const i = ref.lastIndexOf(":");
+          return { ID: ref.slice(-12), Repository: ref.slice(0, i), Tag: ref.slice(i + 1) };
+        });
+      },
+      inspectImage: async (ref: string) => {
+        const labels = labelsByRef.get(ref);
+        return labels ? { Id: `sha256:${ref}`, RepoDigests: [], Config: { Labels: labels } } : null;
+      },
+    });
+
+    const result = await runComposePipeline(
+      baseDeps(db, docker),
+      makeJob(projectId, deploymentId),
+      GITHUB_PAYLOAD,
+      new AbortController().signal,
+    );
+
+    expect(result.outcome).toBe("done");
+    // กรองเฉพาะ image ที่ Zixploy build เอง (managed + project) — redis ที่ pull มาไม่มี label นี้
+    expect(listFilter).toEqual({ "platform.managed": "true", "platform.project_id": projectId });
+    const removed = docker.calls
+      .filter((c) => c.method === "removeImage")
+      .map((c) => ({ ref: String(c.args[0]), opts: c.args[1] }));
+    expect(removed.map((r) => r.ref).sort()).toEqual(
+      [refOf(old[0] as string), refOf(old[1] as string)].sort(),
+    );
+    // ไม่ใช้ force
+    for (const r of removed) expect(r.opts).toEqual({ force: false });
+    expect(removed.some((r) => r.ref.includes("redis"))).toBe(false);
+  });
+
+  test("image ที่ container (แม้หยุดอยู่) ยังอ้างถึง → ไม่ลบ แม้เก่ากว่า keep set", async () => {
+    const db = makeDb();
+    const projectId = insertComposeProject(db);
+    const app = insertComponent(db, projectId, { name: "app", sourceKind: "build" });
+    const base = Date.now() - 100_000;
+    const old = [0, 1, 2, 3].map((i) => insertOldComposeDeployment(db, projectId, base + i * 1000));
+    const deploymentId = insertDeployment(db, projectId);
+    const repo = `zixploy/${projectId.toLowerCase()}-${app.toLowerCase()}`;
+    const oldest = `${repo}:bbbbbbb-${(old[0] as string).toLowerCase()}`;
+
+    const docker = mockDocker({
+      listImagesByLabel: async () => [
+        { ID: "abc", Repository: repo, Tag: oldest.slice(oldest.lastIndexOf(":") + 1) },
+      ],
+      listContainersByLabel: async () => [
+        { ID: "c-old", Names: "/stopped", Image: oldest, Labels: "" },
+      ],
+      inspectImage: async () => ({
+        Id: "sha256:x",
+        RepoDigests: [],
+        Config: {
+          Labels: { "platform.project_id": projectId, "platform.deployment_id": old[0] },
+        },
+      }),
+    });
+
+    const result = await runComposePipeline(
+      baseDeps(db, docker),
+      makeJob(projectId, deploymentId),
+      GITHUB_PAYLOAD,
+      new AbortController().signal,
+    );
+
+    expect(result.outcome).toBe("done");
+    expect(docker.calls.some((c) => c.method === "removeImage")).toBe(false);
+  });
+
+  test("cleanup ล้มเหลว (docker images error) → deploy ยัง succeeded", async () => {
+    const db = makeDb();
+    const projectId = insertComposeProject(db);
+    insertComponent(db, projectId, { name: "app", sourceKind: "build" });
+    const deploymentId = insertDeployment(db, projectId);
+    const logs: string[] = [];
+    const docker = mockDocker({
+      listImagesByLabel: async () => {
+        throw new Error("docker images ล้มเหลว");
+      },
+    });
+    const deps = baseDeps(db, docker);
+    deps.onLog = (l) => logs.push(l);
+
+    const result = await runComposePipeline(
+      deps,
+      makeJob(projectId, deploymentId),
+      GITHUB_PAYLOAD,
+      new AbortController().signal,
+    );
+
+    expect(result.outcome).toBe("done");
+    const status = db
+      .query<{ status: string }, [string]>("SELECT status FROM deployments WHERE id = ?")
+      .get(deploymentId);
+    expect(status?.status).toBe("succeeded");
+    expect(logs.some((l) => l.includes("retention cleanup ล้มเหลว"))).toBe(true);
   });
 });
 

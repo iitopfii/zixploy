@@ -76,12 +76,35 @@ function closeForm() {
   if (!saving.value) formOpen.value = false;
 }
 
+const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
+
+// เหตุผลที่ยังบันทึกไม่ได้ — เดิมปุ่มแค่เป็นสีเทาเฉย ๆ ผู้ใช้ไม่รู้ว่าติดอะไร
+// ช่องว่างยังไม่ฟ้องใต้ช่อง (เพิ่งเปิดฟอร์ม) แต่สรุปข้างปุ่มบันทึกจะบอกว่าต้องกรอกอะไรอีก
+const usernameIssue = computed(() =>
+  !editing.value && form.username !== "" && !USERNAME_PATTERN.test(form.username)
+    ? t("members.form.usernameInvalid")
+    : "",
+);
+const passwordIssue = computed(() =>
+  form.password !== "" && form.password.length < PASSWORD_MIN_LENGTH
+    ? t("members.form.passwordShort", { n: PASSWORD_MIN_LENGTH, count: form.password.length })
+    : "",
+);
+const missingFields = computed(() => {
+  if (editing.value) return "";
+  const missing: string[] = [];
+  if (form.username === "") missing.push(t("members.form.username"));
+  if (form.password === "") missing.push(t("members.form.password"));
+  return missing.length > 0 ? t("members.form.required", { fields: missing.join(", ") }) : "";
+});
+const submitBlockedReason = computed(
+  () => usernameIssue.value || passwordIssue.value || missingFields.value,
+);
+
 const canSubmit = computed(() => {
   if (saving.value) return false;
   if (editing.value) return form.password === "" || form.password.length >= PASSWORD_MIN_LENGTH;
-  return (
-    /^[a-zA-Z0-9._-]{3,64}$/.test(form.username) && form.password.length >= PASSWORD_MIN_LENGTH
-  );
+  return USERNAME_PATTERN.test(form.username) && form.password.length >= PASSWORD_MIN_LENGTH;
 });
 
 async function submit() {
@@ -285,7 +308,8 @@ async function confirmPending() {
                 maxlength="64"
                 :disabled="saving"
               />
-              <span class="field-hint">{{ $t("members.form.usernameHint") }}</span>
+              <span v-if="usernameIssue" class="field-hint bad-text">{{ usernameIssue }}</span>
+              <span v-else class="field-hint">{{ $t("members.form.usernameHint") }}</span>
             </label>
 
             <label>
@@ -298,7 +322,8 @@ async function confirmPending() {
                 autocomplete="new-password"
                 :disabled="saving"
               />
-              <span class="field-hint">
+              <span v-if="passwordIssue" class="field-hint bad-text">{{ passwordIssue }}</span>
+              <span v-else class="field-hint">
                 {{
                   editing
                     ? $t("members.form.newPasswordHint")
@@ -350,6 +375,9 @@ async function confirmPending() {
             </p>
 
             <div class="actions-end">
+              <span v-if="!saving && submitBlockedReason" class="muted small blocked-reason">
+                {{ submitBlockedReason }}
+              </span>
               <button type="button" class="ghost" :disabled="saving" @click="closeForm">
                 {{ $t("common.cancel") }}
               </button>
@@ -389,6 +417,14 @@ async function confirmPending() {
 </template>
 
 <style scoped>
+/* .field-hint ประกาศทีหลังใน main.css จึงทับสีของ .bad-text — ต้องระบุคู่กัน */
+.field-hint.bad-text {
+  color: var(--bad);
+}
+.blocked-reason {
+  margin-right: auto;
+  align-self: center;
+}
 .table-card {
   padding: 0;
 }

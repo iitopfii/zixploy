@@ -9,6 +9,19 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ---
 
+## [0.1.32] — 2026-12-13
+
+### Added
+- **volume เดียว mount ได้หลาย component** (โปรเจกต์ compose) — ในการ์ด volume ที่แท็บ Volumes กด
+  "mount เข้า component อื่น" เลือก component, mount path และ read-only แยกต่อตัว แล้ว redeploy ·
+  เช่น secrets ให้ app/worker/postgres อ่านอย่างเดียว หรือ uploads ที่ app กับ worker เขียนร่วมกัน ·
+  volume แบบ single-writer เขียนได้จาก component เดียว (ตัวอื่นต้อง read-only) · ลบ component หลัก →
+  component ที่ mount ร่วมตัวแรกขึ้นเป็นหลักแทน volume ไม่หลุด · API ใหม่
+  `PUT/DELETE /api/v1/projects/:id/volumes/:volumeId/mounts/:componentId`
+- migration 0037 (`volume_mounts`) แบบ additive — volume เดิมไม่ต้องย้ายข้อมูล
+
+---
+
 ## [0.1.31] — 2026-12-12
 
 ### Added

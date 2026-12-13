@@ -34,6 +34,14 @@
       "load": "Could not load volumes",
       "create": "Could not create the volume",
       "detach": "Could not detach"
+    },
+    "share": {
+      "title": "Also mounted in (same data, shared)",
+      "none": "Only the component above mounts this volume",
+      "add": "Mount in another component",
+      "save": "Save mount",
+      "remove": "Stop mounting in this component",
+      "failed": "Could not update the shared mount"
     }
   }
 }

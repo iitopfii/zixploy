@@ -7,6 +7,8 @@
  * POST   /api/v1/projects/:id/volumes/:volumeId/detach
  * DELETE /api/v1/projects/:id/volumes/:volumeId
  * POST   /api/v1/projects/:id/volumes/:volumeId/inspect
+ * PUT    /api/v1/projects/:id/volumes/:volumeId/mounts/:componentId   (0.1.32 mount ร่วมหลาย component)
+ * DELETE /api/v1/projects/:id/volumes/:volumeId/mounts/:componentId
  *
  * Security:
  * - mount path ผ่าน validateMountPath() ก่อน store (reject /proc, /sys, /dev, /etc ฯลฯ)
@@ -29,6 +31,8 @@ import {
   getVolume,
   listVolumes,
   markVolumeForDeletion,
+  removeVolumeMount,
+  setVolumeMount,
   updateVolume,
 } from "../volumes/store";
 
@@ -59,6 +63,15 @@ const volumeSchema = t.Object({
   hostPath: t.Nullable(t.String()),
   componentId: t.Nullable(t.String()),
   readOnly: t.Boolean(),
+  // mount เพิ่มให้ component อื่น (compose) — mount หลักคือ componentId/mountPath/readOnly ข้างบน
+  extraMounts: t.Array(
+    t.Object({
+      componentId: t.String(),
+      mountPath: t.String(),
+      readOnly: t.Boolean(),
+      createdAt: t.Number(),
+    }),
+  ),
   lifecycle: lifecycleSchema,
   lastAttachedAt: t.Nullable(t.Number()),
   lastError: t.Nullable(t.String()),
@@ -237,6 +250,65 @@ export function volumeRoutes(db: Database) {
           return { ok: true };
         },
         { response: t.Object({ ok: t.Boolean() }) },
+      )
+
+      // PUT /api/v1/projects/:id/volumes/:volumeId/mounts/:componentId
+      // mount volume เดียวกันเข้า component อื่นของโปรเจกต์ (upsert: เรียกซ้ำ = แก้ path/read-only)
+      .put(
+        `${API_PREFIX}/projects/:id/volumes/:volumeId/mounts/:componentId`,
+        ({ params, body, request, requireSession }) => {
+          const session = requireSession();
+          requireProject(db, params.id);
+          requireVolume(db, params.volumeId, params.id);
+          requireMountableComponent(db, params.id, params.componentId);
+          const vol = setVolumeMount(db, params.volumeId, params.id, {
+            componentId: params.componentId,
+            mountPath: body.mountPath,
+            ...(body.readOnly !== undefined ? { readOnly: body.readOnly } : {}),
+          });
+          recordAuditEvent(db, {
+            actorUserId: session.userId,
+            action: "volume_mount_set",
+            resourceType: "volume",
+            resourceId: params.volumeId,
+            metadata: {
+              projectId: params.id,
+              componentId: params.componentId,
+              mountPath: body.mountPath,
+              readOnly: body.readOnly ?? false,
+            },
+            ip: getClientIp(request),
+          });
+          return { volume: vol };
+        },
+        {
+          body: t.Object({
+            mountPath: t.String({ minLength: 1 }),
+            readOnly: t.Optional(t.Boolean()),
+          }),
+          response: t.Object({ volume: volumeSchema }),
+        },
+      )
+
+      // DELETE /api/v1/projects/:id/volumes/:volumeId/mounts/:componentId
+      .delete(
+        `${API_PREFIX}/projects/:id/volumes/:volumeId/mounts/:componentId`,
+        ({ params, request, requireSession }) => {
+          const session = requireSession();
+          requireProject(db, params.id);
+          requireVolume(db, params.volumeId, params.id);
+          const vol = removeVolumeMount(db, params.volumeId, params.id, params.componentId);
+          recordAuditEvent(db, {
+            actorUserId: session.userId,
+            action: "volume_mount_removed",
+            resourceType: "volume",
+            resourceId: params.volumeId,
+            metadata: { projectId: params.id, componentId: params.componentId },
+            ip: getClientIp(request),
+          });
+          return { volume: vol };
+        },
+        { response: t.Object({ volume: volumeSchema }) },
       )
 
       // POST /api/v1/projects/:id/volumes/:volumeId/inspect

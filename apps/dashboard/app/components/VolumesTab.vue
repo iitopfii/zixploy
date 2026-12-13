@@ -27,6 +27,8 @@ interface Volume {
   /** compose: component ที่ mount — null ในโปรเจกต์ compose = ไม่ถูก mount */
   componentId: string | null;
   readOnly: boolean;
+  /** compose: component อื่นที่ mount volume นี้ร่วม (0.1.32) — path/read-only แยกต่อ component */
+  extraMounts: Array<{ componentId: string; mountPath: string; readOnly: boolean }>;
   lifecycle: "active" | "detached" | "deletion_pending" | "deleted" | "error";
   lastAttachedAt: number | null;
   lastError: string | null;
@@ -125,6 +127,70 @@ async function createVolume() {
     createError.value = t("common.apiUnreachable");
   } finally {
     creating.value = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared mounts (compose) — volume เดียว mount เข้าหลาย component
+// ---------------------------------------------------------------------------
+
+const mountFormFor = ref<string | null>(null);
+const mountForm = reactive({ componentId: "", mountPath: "", readOnly: false });
+const mountSaving = ref(false);
+const mountError = ref<Record<string, string>>({});
+
+/** component ที่ยังเพิ่มได้ — ไม่ใช่ mount หลักและยังไม่ได้ mount volume นี้ */
+function shareableComponents(v: Volume) {
+  const used = new Set([v.componentId, ...v.extraMounts.map((m) => m.componentId)]);
+  return mountableComponents.value.filter((c) => !used.has(c.id));
+}
+
+function openMountForm(v: Volume) {
+  mountFormFor.value = v.id;
+  mountForm.componentId = shareableComponents(v)[0]?.id ?? "";
+  // ค่าเริ่มต้นใช้ path เดียวกับ mount หลัก — ส่วนใหญ่ app กับ worker ใช้ path เดียวกัน
+  mountForm.mountPath = v.mountPath;
+  mountForm.readOnly = v.accessMode === "single-writer" ? true : v.readOnly;
+  mountError.value[v.id] = "";
+}
+
+async function saveMount(v: Volume) {
+  mountSaving.value = true;
+  mountError.value[v.id] = "";
+  try {
+    const { error } = await api.api.v1
+      .projects({ id: props.projectId })
+      .volumes({ volumeId: v.id })
+      .mounts({ componentId: mountForm.componentId })
+      .put({ mountPath: mountForm.mountPath.trim(), readOnly: mountForm.readOnly });
+    if (error) {
+      mountError.value[v.id] = apiErrorMessage(error, "volumes.share.failed");
+      return;
+    }
+    mountFormFor.value = null;
+    await fetchVolumes();
+  } catch {
+    mountError.value[v.id] = t("common.apiUnreachable");
+  } finally {
+    mountSaving.value = false;
+  }
+}
+
+async function removeMount(v: Volume, componentId: string) {
+  mountError.value[v.id] = "";
+  try {
+    const { error } = await api.api.v1
+      .projects({ id: props.projectId })
+      .volumes({ volumeId: v.id })
+      .mounts({ componentId })
+      .delete();
+    if (error) {
+      mountError.value[v.id] = apiErrorMessage(error, "volumes.share.failed");
+      return;
+    }
+    await fetchVolumes();
+  } catch {
+    mountError.value[v.id] = t("common.apiUnreachable");
   }
 }
 
@@ -321,6 +387,72 @@ function lcTone(lc: string) {
           <dd :title="fullDateTime(v.lastAttachedAt)">{{ timeAgo(v.lastAttachedAt) }}</dd>
         </dl>
 
+        <!-- mount ร่วม (compose) — Docker volume เดียวกันเข้า container ของ component อื่น -->
+        <div v-if="isCompose && v.componentId && v.lifecycle !== 'deletion_pending'" class="shared">
+          <span class="muted small">{{ $t("volumes.share.title") }}</span>
+          <ul v-if="v.extraMounts.length > 0" class="shared-list">
+            <li v-for="m in v.extraMounts" :key="m.componentId" class="shared-item">
+              <strong>{{ componentName(m.componentId) }}</strong>
+              <code>{{ m.mountPath }}</code>
+              <span v-if="m.readOnly" class="badge">read-only</span>
+              <button
+                v-if="canWrite && !archived"
+                class="ghost small icon"
+                :title="$t('volumes.share.remove')"
+                @click="removeMount(v, m.componentId)"
+              >
+                <AppIcon name="x" :size="13" />
+              </button>
+            </li>
+          </ul>
+          <span v-else class="muted small">{{ $t("volumes.share.none") }}</span>
+
+          <div v-if="mountFormFor === v.id" class="shared-form">
+            <label>
+              <span>{{ $t("volumes.form.component") }}</span>
+              <select v-model="mountForm.componentId">
+                <option v-for="c in shareableComponents(v)" :key="c.id" :value="c.id">
+                  {{ c.name }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>Mount path</span>
+              <input v-model="mountForm.mountPath" class="mono" />
+            </label>
+            <div class="check-row">
+              <input :id="`mount-ro-${v.id}`" v-model="mountForm.readOnly" type="checkbox" />
+              <label :for="`mount-ro-${v.id}`">Read-only mount</label>
+            </div>
+            <div class="confirm-actions">
+              <button
+                class="primary small"
+                :disabled="mountSaving || !mountForm.componentId || !mountForm.mountPath.trim()"
+                @click="saveMount(v)"
+              >
+                <span v-if="mountSaving" class="spinner" />
+                {{ $t("volumes.share.save") }}
+              </button>
+              <button class="secondary small" @click="mountFormFor = null">
+                {{ $t("common.cancel") }}
+              </button>
+            </div>
+          </div>
+          <button
+            v-else-if="canWrite && !archived && shareableComponents(v).length > 0"
+            class="secondary small"
+            style="align-self: flex-start"
+            @click="openMountForm(v)"
+          >
+            <AppIcon name="plus" :size="13" />
+            {{ $t("volumes.share.add") }}
+          </button>
+          <p v-if="mountError[v.id]" class="alert alert-bad small">
+            <AppIcon name="alert" :size="13" />
+            <span>{{ mountError[v.id] }}</span>
+          </p>
+        </div>
+
         <!-- lastError จาก reconciler แม่นกว่าข้อความ hardcode — fallback เมื่อยังไม่มีค่า (record เก่า) -->
         <p v-if="v.lifecycle === 'error'" class="alert alert-bad small">
           <AppIcon name="alert" :size="13" />
@@ -434,6 +566,33 @@ function lcTone(lc: string) {
 }
 .confirm-actions {
   display: flex;
+  gap: var(--s-2);
+}
+
+.shared {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--s-3);
+}
+.shared-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+.shared-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+.shared-form {
+  display: flex;
+  flex-direction: column;
   gap: var(--s-2);
 }
 

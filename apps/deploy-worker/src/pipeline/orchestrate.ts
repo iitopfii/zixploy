@@ -17,6 +17,7 @@
  *
  * web หลายตัวได้ (0.1.24): domain ผูกกับ component + route ตาม path — ดู domainsFor ด้านล่าง
  * named volume ต่อ component (0.1.24): volumes.component_id — ดู loadComponentVolumes
+ * volume ร่วมหลาย component (0.1.32): volume_mounts — Docker volume เดียว mount หลาย container
  * build arg/secret ต่อ component (0.1.25): env scope build/both ของ project + ของ component (component ชนะ)
  * image cleanup ข้ามไปก่อน (Phase D/F) — กันลบ image ผิดตัว ปลอดภัยกว่าลบมั่ว
  *
@@ -486,6 +487,8 @@ export async function runComposePipeline(
       );
     }
 
+    // volume ร่วม (0.1.32) โผล่ในหลาย component — สร้าง Docker volume ครั้งเดียวต่อ deploy
+    const ensuredVolumes = new Set<string>();
     for (const c of components) {
       const image = imageTags.get(c.id);
       if (!image) throw new AppError("BUILD_FAILED", `component "${c.name}" ไม่มี image`);
@@ -494,12 +497,14 @@ export async function runComposePipeline(
       // start-before-stop: container เก่าและใหม่ mount volume เดียวกันช่วงสั้น ๆ
       const volumes = loadComponentVolumes(db, job.projectId, c.id);
       for (const vol of volumes) {
-        if (vol.accessMode === "single-writer") {
+        if (vol.accessMode === "single-writer" && !vol.readOnly) {
           safeLog(
             `[volume] ⚠️ "${c.name}": volume '${vol.dockerName}' (${vol.mountPath}) เป็น single-writer — ` +
               "container เก่าและใหม่อาจเขียนพร้อมกันชั่วคราวระหว่าง activation",
           );
         }
+        if (ensuredVolumes.has(vol.dockerName)) continue;
+        ensuredVolumes.add(vol.dockerName);
         await docker.createVolume({
           name: vol.dockerName,
           driver: vol.driver,

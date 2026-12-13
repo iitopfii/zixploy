@@ -34,6 +34,14 @@
       "load": "โหลด volumes ไม่ได้",
       "create": "สร้าง volume ไม่สำเร็จ",
       "detach": "detach ไม่สำเร็จ"
+    },
+    "share": {
+      "title": "mount ร่วมใน component อื่น (ข้อมูลชุดเดียวกัน)",
+      "none": "มีแค่ component ข้างบนที่ mount volume นี้",
+      "add": "mount เข้า component อื่น",
+      "save": "บันทึก mount",
+      "remove": "เลิก mount ใน component นี้",
+      "failed": "แก้ mount ร่วมไม่สำเร็จ"
     }
   }
 }

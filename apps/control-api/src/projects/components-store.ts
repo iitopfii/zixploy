@@ -864,6 +864,33 @@ export function deleteComponent(db: Database, projectId: string, componentId: st
     db.query(
       "UPDATE project_domains SET component_id = NULL, updated_at = ? WHERE component_id = ?",
     ).run(Date.now(), componentId);
+    // volume ที่ component นี้เป็น mount หลัก แต่มี component อื่น mount ร่วมอยู่ (0.1.32) →
+    // ยก mount เพิ่มตัวแรกขึ้นเป็น mount หลัก ไม่งั้น component ที่ยังอยู่จะเสีย volume ไปด้วย
+    const shared = db
+      .query<
+        { volume_id: string; component_id: string; mount_path: string; read_only: number },
+        [string]
+      >(
+        `SELECT m.volume_id, m.component_id, m.mount_path, m.read_only
+         FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
+         WHERE v.component_id = ?
+         ORDER BY m.created_at, m.component_id`,
+      )
+      .all(componentId);
+    const promoted = new Set<string>();
+    for (const m of shared) {
+      if (promoted.has(m.volume_id)) continue;
+      promoted.add(m.volume_id);
+      db.query(
+        "UPDATE volumes SET component_id = ?, mount_path = ?, read_only = ?, updated_at = ? WHERE id = ?",
+      ).run(m.component_id, m.mount_path, m.read_only, Date.now(), m.volume_id);
+      db.query("DELETE FROM volume_mounts WHERE volume_id = ? AND component_id = ?").run(
+        m.volume_id,
+        m.component_id,
+      );
+    }
+    // mount เพิ่มของ component นี้เอง — FK มี CASCADE อยู่แล้ว ลบตรง ๆ ให้ชัด
+    db.query("DELETE FROM volume_mounts WHERE component_id = ?").run(componentId);
     // volume ที่ mount อยู่ → detached (ข้อมูลยังอยู่ ลบหรือสร้างใหม่ให้ component อื่นได้ที่แท็บ Volumes)
     db.query(
       `UPDATE volumes

@@ -84,6 +84,8 @@ export const ERROR_CODES = {
   VOLUME_NOT_DETACHED: 409,
   VOLUME_IN_USE: 409,
   VOLUME_CREATE_FAILED: 500,
+  // single-writer มี mount แบบเขียนได้เกิน 1 component (0.1.32 — volume_mounts)
+  VOLUME_SINGLE_WRITER_CONFLICT: 409,
 
   // managed services / databases (phase 10)
   SERVICE_NOT_FOUND: 404,

@@ -63,20 +63,29 @@ function toVolumeConfig(r: VolumeRowForMount): VolumeConfig {
   };
 }
 
-/** active volume ของ component หนึ่งตัวในโปรเจกต์ compose (0.1.24) */
+/**
+ * active volume ของ component หนึ่งตัวในโปรเจกต์ compose (0.1.24)
+ * รวม mount หลัก (volumes.component_id) + mount ร่วมจาก volume_mounts (0.1.32) — Docker volume
+ * ตัวเดียวกันจึงเข้าหลาย container ได้ โดย mount path และ read-only เป็นของแต่ละ component
+ */
 export function loadComponentVolumes(
   db: Database,
   projectId: string,
   componentId: string,
 ): VolumeConfig[] {
   return db
-    .query<VolumeRowForMount, [string, string]>(
-      `SELECT id, docker_name, mount_path, access_mode, driver, driver_opts, read_only
+    .query<VolumeRowForMount, [string, string, string, string]>(
+      `SELECT id, docker_name, mount_path, access_mode, driver, driver_opts, read_only, created_at
        FROM volumes
        WHERE project_id = ? AND component_id = ? AND lifecycle = 'active'
+       UNION ALL
+       SELECT v.id, v.docker_name, m.mount_path, v.access_mode, v.driver, v.driver_opts,
+              m.read_only, v.created_at
+       FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
+       WHERE v.project_id = ? AND m.component_id = ? AND v.lifecycle = 'active'
        ORDER BY created_at`,
     )
-    .all(projectId, componentId)
+    .all(projectId, componentId, projectId, componentId)
     .map(toVolumeConfig);
 }
 

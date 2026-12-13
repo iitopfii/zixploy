@@ -667,3 +667,215 @@ describe("POST /projects/:id/volumes — componentId", () => {
     expect(envCount?.n).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// mount ร่วมหลาย component (0.1.32 — volume_mounts)
+// ---------------------------------------------------------------------------
+
+describe("PUT/DELETE /projects/:id/volumes/:volumeId/mounts/:componentId", () => {
+  type Ctx = Awaited<ReturnType<typeof setup>>;
+
+  function insertComponent(
+    db: Ctx["db"],
+    projectId: string,
+    name: string,
+    sourceKind: "image" | "managed_ref" = "image",
+  ): string {
+    const id = ulid();
+    const now = Date.now();
+    db.query(
+      `INSERT INTO project_components (id, project_id, name, role, source_kind, image_ref, created_at, updated_at)
+       VALUES (?, ?, ?, 'app', ?, ?, ?, ?)`,
+    ).run(
+      id,
+      projectId,
+      name,
+      sourceKind,
+      sourceKind === "image" ? "ghcr.io/acme/x:1" : null,
+      now,
+      now,
+    );
+    return id;
+  }
+
+  async function createVol(ctx: Ctx, body: Record<string, unknown>) {
+    const res = await ctx.request(`/api/v1/projects/${ctx.projectId}/volumes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(200);
+    return (await json(res)).volume as { id: string };
+  }
+
+  const putMount = (ctx: Ctx, volumeId: string, componentId: string, body: unknown) =>
+    ctx.request(`/api/v1/projects/${ctx.projectId}/volumes/${volumeId}/mounts/${componentId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  const delMount = (ctx: Ctx, volumeId: string, componentId: string) =>
+    ctx.request(`/api/v1/projects/${ctx.projectId}/volumes/${volumeId}/mounts/${componentId}`, {
+      method: "DELETE",
+    });
+
+  test("volume เดียว mount เข้า 3 component (ro) — list คืน extraMounts + บันทึก audit", async () => {
+    const ctx = await setup();
+    const app = insertComponent(ctx.db, ctx.projectId, "app");
+    const worker = insertComponent(ctx.db, ctx.projectId, "worker");
+    const pg = insertComponent(ctx.db, ctx.projectId, "postgres");
+    const vol = await createVol(ctx, {
+      displayName: "secrets",
+      mountPath: "/run/otop-secrets",
+      componentId: app,
+      readOnly: true,
+    });
+
+    expect(
+      (await putMount(ctx, vol.id, worker, { mountPath: "/run/otop-secrets", readOnly: true }))
+        .status,
+    ).toBe(200);
+    const res = await putMount(ctx, vol.id, pg, { mountPath: "/run/otop-secrets", readOnly: true });
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body.volume.extraMounts.map((m: { componentId: string }) => m.componentId)).toEqual([
+      worker,
+      pg,
+    ]);
+
+    const list = await json(await ctx.request(`/api/v1/projects/${ctx.projectId}/volumes`));
+    expect(list.volumes[0].extraMounts).toHaveLength(2);
+    expect(list.volumes[0].extraMounts[0]).toMatchObject({
+      mountPath: "/run/otop-secrets",
+      readOnly: true,
+    });
+    const audits = ctx.db
+      .query<{ n: number }, []>(
+        "SELECT count(*) AS n FROM audit_events WHERE action = 'volume_mount_set'",
+      )
+      .get();
+    expect(audits?.n).toBe(2);
+  });
+
+  test("PUT ซ้ำ = แก้ path/read-only (upsert) · component หลัก/ path ชน → 409", async () => {
+    const ctx = await setup();
+    const app = insertComponent(ctx.db, ctx.projectId, "app");
+    const worker = insertComponent(ctx.db, ctx.projectId, "worker");
+    const uploads = await createVol(ctx, {
+      displayName: "uploads",
+      mountPath: "/app/.data/uploads",
+      componentId: app,
+    });
+    await createVol(ctx, { displayName: "cache", mountPath: "/cache", componentId: worker });
+
+    expect((await putMount(ctx, uploads.id, app, { mountPath: "/x" })).status).toBe(409);
+    // worker มี volume อื่นที่ /cache อยู่แล้ว
+    expect((await putMount(ctx, uploads.id, worker, { mountPath: "/cache" })).status).toBe(409);
+
+    expect(
+      (await putMount(ctx, uploads.id, worker, { mountPath: "/app/.data/uploads" })).status,
+    ).toBe(200);
+    const again = await putMount(ctx, uploads.id, worker, {
+      mountPath: "/app/.data/uploads",
+      readOnly: true,
+    });
+    expect(again.status).toBe(200);
+    const mounts = (await json(again)).volume.extraMounts;
+    expect(mounts).toHaveLength(1);
+    expect(mounts[0].readOnly).toBe(true);
+
+    // volume ใหม่ที่ mount หลักบน worker ชน path ของ mount ร่วม → 409
+    const dup = await ctx.request(`/api/v1/projects/${ctx.projectId}/volumes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        displayName: "y",
+        mountPath: "/app/.data/uploads",
+        componentId: worker,
+      }),
+    });
+    expect(dup.status).toBe(409);
+  });
+
+  test("single-writer: เขียนได้ component เดียว — rw ตัวที่สองถูกปฏิเสธ, ro ผ่าน", async () => {
+    const ctx = await setup();
+    const app = insertComponent(ctx.db, ctx.projectId, "app");
+    const worker = insertComponent(ctx.db, ctx.projectId, "worker");
+    const vol = await createVol(ctx, {
+      displayName: "db",
+      mountPath: "/data",
+      componentId: app,
+      accessMode: "single-writer",
+    });
+    const rw = await putMount(ctx, vol.id, worker, { mountPath: "/data" });
+    expect(rw.status).toBe(409);
+    expect((await json(rw)).error.code).toBe("VOLUME_SINGLE_WRITER_CONFLICT");
+    expect(
+      (await putMount(ctx, vol.id, worker, { mountPath: "/data", readOnly: true })).status,
+    ).toBe(200);
+
+    // shared-safe ที่มี 2 writer แล้ว เปลี่ยนเป็น single-writer ไม่ได้
+    const shared = await createVol(ctx, { displayName: "up", mountPath: "/up", componentId: app });
+    expect((await putMount(ctx, shared.id, worker, { mountPath: "/up" })).status).toBe(200);
+    const patch = await ctx.request(`/api/v1/projects/${ctx.projectId}/volumes/${shared.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ accessMode: "single-writer" }),
+    });
+    expect(patch.status).toBe(409);
+  });
+
+  test("DELETE mount → หายจาก extraMounts · ลบซ้ำ 404 · volume ไม่มี component หลัก / managed_ref → 400", async () => {
+    const ctx = await setup();
+    const app = insertComponent(ctx.db, ctx.projectId, "app");
+    const worker = insertComponent(ctx.db, ctx.projectId, "worker");
+    const pg = insertComponent(ctx.db, ctx.projectId, "pg", "managed_ref");
+    const vol = await createVol(ctx, { displayName: "d", mountPath: "/d", componentId: app });
+    expect((await putMount(ctx, vol.id, worker, { mountPath: "/d" })).status).toBe(200);
+    expect((await putMount(ctx, vol.id, pg, { mountPath: "/d" })).status).toBe(400);
+
+    const del = await delMount(ctx, vol.id, worker);
+    expect(del.status).toBe(200);
+    expect((await json(del)).volume.extraMounts).toEqual([]);
+    expect((await delMount(ctx, vol.id, worker)).status).toBe(404);
+
+    const single = await createVol(ctx, { displayName: "s", mountPath: "/s" });
+    expect((await putMount(ctx, single.id, worker, { mountPath: "/s" })).status).toBe(400);
+  });
+
+  test("ลบ component หลัก → mount ร่วมตัวแรกขึ้นเป็นหลัก volume ยัง active · ลบ component ร่วม → mount หาย", async () => {
+    const ctx = await setup();
+    const app = insertComponent(ctx.db, ctx.projectId, "app");
+    const worker = insertComponent(ctx.db, ctx.projectId, "worker");
+    const ocr = insertComponent(ctx.db, ctx.projectId, "ocr");
+    const vol = await createVol(ctx, { displayName: "up", mountPath: "/app/up", componentId: app });
+    expect(
+      (await putMount(ctx, vol.id, worker, { mountPath: "/w/up", readOnly: true })).status,
+    ).toBe(200);
+    expect((await putMount(ctx, vol.id, ocr, { mountPath: "/o/up" })).status).toBe(200);
+
+    const res = await ctx.request(`/api/v1/projects/${ctx.projectId}/components/${app}`, {
+      method: "DELETE",
+    });
+    expect(res.status).toBeLessThan(300);
+    const after = await json(
+      await ctx.request(`/api/v1/projects/${ctx.projectId}/volumes/${vol.id}/inspect`, {
+        method: "POST",
+      }),
+    );
+    expect(after.volume).toMatchObject({
+      lifecycle: "active",
+      componentId: worker,
+      mountPath: "/w/up",
+      readOnly: true,
+    });
+    expect(after.volume.extraMounts.map((m: { componentId: string }) => m.componentId)).toEqual([
+      ocr,
+    ]);
+
+    await ctx.request(`/api/v1/projects/${ctx.projectId}/components/${ocr}`, { method: "DELETE" });
+    const n = ctx.db.query<{ n: number }, []>("SELECT count(*) AS n FROM volume_mounts").get();
+    expect(n?.n).toBe(0);
+  });
+});

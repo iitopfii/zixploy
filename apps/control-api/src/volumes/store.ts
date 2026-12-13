@@ -25,6 +25,14 @@ function installDirsToProtect(): string[] {
   return configured && configured !== DEFAULT_INSTALL_DIR ? [configured] : [];
 }
 
+/** mount เพิ่มให้ component อื่นในโปรเจกต์ compose (0.1.32 — ตาราง volume_mounts) */
+export interface VolumeMountDto {
+  componentId: string;
+  mountPath: string;
+  readOnly: boolean;
+  createdAt: number;
+}
+
 export interface VolumeDto {
   id: string;
   projectId: string;
@@ -39,6 +47,8 @@ export interface VolumeDto {
   /** compose: component ที่ mount volume นี้ · null = single mode (ทั้งโปรเจกต์มี container เดียว) */
   componentId: string | null;
   readOnly: boolean;
+  /** mount เพิ่มนอกจาก mount หลัก (componentId/mountPath/readOnly ข้างบน) — ว่าง = mount ที่เดียว */
+  extraMounts: VolumeMountDto[];
   lifecycle: "active" | "detached" | "deletion_pending" | "deleted" | "error";
   lastAttachedAt: number | null;
   /** สาเหตุล่าสุดจาก reconciler (worker เขียน) — dashboard ใช้แสดงแทนข้อความ hardcode */
@@ -65,7 +75,34 @@ interface VolumeRow {
   updated_at: number;
 }
 
-function toDto(row: VolumeRow): VolumeDto {
+interface VolumeMountRow {
+  volume_id: string;
+  component_id: string;
+  mount_path: string;
+  read_only: number;
+  created_at: number;
+}
+
+function toMountDto(r: VolumeMountRow): VolumeMountDto {
+  return {
+    componentId: r.component_id,
+    mountPath: r.mount_path,
+    readOnly: r.read_only === 1,
+    createdAt: r.created_at,
+  };
+}
+
+function loadMounts(db: Database, volumeId: string): VolumeMountDto[] {
+  return db
+    .query<VolumeMountRow, [string]>(
+      `SELECT volume_id, component_id, mount_path, read_only, created_at
+       FROM volume_mounts WHERE volume_id = ? ORDER BY created_at, component_id`,
+    )
+    .all(volumeId)
+    .map(toMountDto);
+}
+
+function toDto(row: VolumeRow, extraMounts: VolumeMountDto[] = []): VolumeDto {
   let driverOpts: Record<string, string> = {};
   try {
     driverOpts = JSON.parse(row.driver_opts) as Record<string, string>;
@@ -86,6 +123,7 @@ function toDto(row: VolumeRow): VolumeDto {
     hostPath: isBind ? (driverOpts.device ?? null) : null,
     componentId: row.component_id,
     readOnly: row.read_only === 1,
+    extraMounts,
     lifecycle: row.lifecycle as VolumeDto["lifecycle"],
     lastAttachedAt: row.last_attached_at,
     lastError: row.last_error,
@@ -95,6 +133,20 @@ function toDto(row: VolumeRow): VolumeDto {
 }
 
 export function listVolumes(db: Database, projectId: string): VolumeDto[] {
+  // mount เพิ่มของทั้งโปรเจกต์ในคิวรีเดียว แล้วจับกลุ่มตาม volume
+  const mounts = new Map<string, VolumeMountDto[]>();
+  for (const r of db
+    .query<VolumeMountRow, [string]>(
+      `SELECT m.volume_id, m.component_id, m.mount_path, m.read_only, m.created_at
+       FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
+       WHERE v.project_id = ?
+       ORDER BY m.created_at, m.component_id`,
+    )
+    .all(projectId)) {
+    const list = mounts.get(r.volume_id) ?? [];
+    list.push(toMountDto(r));
+    mounts.set(r.volume_id, list);
+  }
   return db
     .query<VolumeRow, [string]>(
       `SELECT id, project_id, display_name, docker_name, mount_path, access_mode, driver,
@@ -104,7 +156,7 @@ export function listVolumes(db: Database, projectId: string): VolumeDto[] {
        ORDER BY created_at`,
     )
     .all(projectId)
-    .map(toDto);
+    .map((row) => toDto(row, mounts.get(row.id) ?? []));
 }
 
 export function getVolume(db: Database, volumeId: string): VolumeDto | null {
@@ -115,7 +167,69 @@ export function getVolume(db: Database, volumeId: string): VolumeDto | null {
        FROM volumes WHERE id = ?`,
     )
     .get(volumeId);
-  return row ? toDto(row) : null;
+  return row ? toDto(row, loadMounts(db, row.id)) : null;
+}
+
+/**
+ * mount path นี้ใน container ของ component นี้ถูกใช้แล้วหรือยัง — นับทั้ง mount หลักและ mount เพิ่ม
+ * ของ volume ที่ active (container แต่ละ component แยกกัน: path ซ้ำได้ถ้าคนละ component)
+ * componentId null = single mode (ทั้งโปรเจกต์มี container เดียว ไม่มี mount เพิ่ม)
+ */
+function mountPathTaken(
+  db: Database,
+  projectId: string,
+  componentId: string | null,
+  mountPath: string,
+  excludeVolumeId = "",
+): boolean {
+  const primary = db
+    .query<{ id: string }, [string, string, string, string]>(
+      `SELECT id FROM volumes
+       WHERE project_id = ? AND mount_path = ? AND lifecycle = 'active'
+         AND ifnull(component_id, '') = ? AND id != ?`,
+    )
+    .get(projectId, mountPath, componentId ?? "", excludeVolumeId);
+  if (primary) return true;
+  if (!componentId) return false;
+  return (
+    db
+      .query<{ id: string }, [string, string, string, string]>(
+        `SELECT v.id FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
+         WHERE v.project_id = ? AND m.component_id = ? AND m.mount_path = ?
+           AND v.lifecycle = 'active' AND v.id != ?`,
+      )
+      .get(projectId, componentId, mountPath, excludeVolumeId) !== null
+  );
+}
+
+function duplicateMountError(mountPath: string, inComponent: boolean): AppError {
+  return new AppError(
+    "VOLUME_DUPLICATE_MOUNT",
+    {
+      th: `mount path '${mountPath}' มี active volume อยู่แล้วใน${inComponent ? " component" : " project"} นี้`,
+      en: `Mount path '${mountPath}' already has an active volume in this ${inComponent ? "component" : "project"}`,
+    },
+    { mountPath },
+  );
+}
+
+/**
+ * single-writer: เขียนได้จาก component เดียว — นับ mount หลัก (ถ้าไม่ read-only) + mount เพิ่มที่เขียนได้
+ * shared-safe ไม่จำกัด (แอปต้องรับมือการเขียนพร้อมกันเอง เช่น uploads ที่ app + worker ใช้ร่วม)
+ */
+function assertSingleWriter(
+  accessMode: VolumeDto["accessMode"],
+  primaryWritable: boolean,
+  extraMounts: ReadonlyArray<{ readOnly: boolean }>,
+): void {
+  if (accessMode !== "single-writer") return;
+  const writers = (primaryWritable ? 1 : 0) + extraMounts.filter((m) => !m.readOnly).length;
+  if (writers > 1) {
+    throw new AppError("VOLUME_SINGLE_WRITER_CONFLICT", {
+      th: "volume แบบ single-writer เขียนได้จาก component เดียว — ตั้ง component อื่นเป็น read-only หรือเปลี่ยนเป็น shared-safe",
+      en: "A single-writer volume can be written by one component only. Make the other mounts read-only or switch to shared-safe",
+    });
+  }
 }
 
 export interface CreateVolumeParams {
@@ -180,22 +294,8 @@ export function createVolume(
   // ตรวจ duplicate mount path ใน project เดียวกัน (active volumes เท่านั้น)
   // compose: container แต่ละ component แยกกัน — mount path ซ้ำได้ถ้าคนละ component
   const componentId = params.componentId ?? null;
-  const dup = db
-    .query<{ id: string }, [string, string, string]>(
-      `SELECT id FROM volumes
-       WHERE project_id = ? AND mount_path = ? AND lifecycle = 'active'
-         AND ifnull(component_id, '') = ?`,
-    )
-    .get(projectId, params.mountPath, componentId ?? "");
-  if (dup) {
-    throw new AppError(
-      "VOLUME_DUPLICATE_MOUNT",
-      {
-        th: `mount path '${params.mountPath}' มี active volume อยู่แล้วใน${componentId ? " component" : " project"} นี้`,
-        en: `Mount path '${params.mountPath}' already has an active volume in this ${componentId ? "component" : "project"}`,
-      },
-      { mountPath: params.mountPath },
-    );
+  if (mountPathTaken(db, projectId, componentId, params.mountPath)) {
+    throw duplicateMountError(params.mountPath, componentId !== null);
   }
 
   const id = ulid();
@@ -259,24 +359,11 @@ export function updateVolume(
       });
     }
     // ตรวจ duplicate (ยกเว้น volume ตัวเอง)
-    if (params.mountPath !== vol.mountPath) {
-      const dup = db
-        .query<{ id: string }, [string, string, string]>(
-          `SELECT id FROM volumes
-           WHERE project_id = ? AND mount_path = ? AND lifecycle = 'active'
-             AND ifnull(component_id, '') = ?`,
-        )
-        .get(projectId, params.mountPath, vol.componentId ?? "");
-      if (dup) {
-        throw new AppError(
-          "VOLUME_DUPLICATE_MOUNT",
-          {
-            th: `mount path '${params.mountPath}' มี active volume อยู่แล้วใน project นี้`,
-            en: `Mount path '${params.mountPath}' already has an active volume in this project`,
-          },
-          { mountPath: params.mountPath },
-        );
-      }
+    if (
+      params.mountPath !== vol.mountPath &&
+      mountPathTaken(db, projectId, vol.componentId, params.mountPath, volumeId)
+    ) {
+      throw duplicateMountError(params.mountPath, vol.componentId !== null);
     }
   }
 
@@ -286,6 +373,7 @@ export function updateVolume(
   const newAccessMode = params.accessMode ?? vol.accessMode;
   const newReadOnly =
     params.readOnly !== undefined ? (params.readOnly ? 1 : 0) : vol.readOnly ? 1 : 0;
+  assertSingleWriter(newAccessMode, newReadOnly === 0, vol.extraMounts);
 
   db.query(
     `UPDATE volumes
@@ -294,6 +382,109 @@ export function updateVolume(
   ).run(newDisplayName, newMountPath, newAccessMode, newReadOnly, now, volumeId);
 
   return getVolume(db, volumeId)!;
+}
+
+export interface VolumeMountParams {
+  componentId: string;
+  mountPath: string;
+  readOnly?: boolean;
+}
+
+/**
+ * เพิ่ม (หรือแก้) mount ของ volume ให้ component อื่นในโปรเจกต์ compose — upsert ตาม component
+ * caller ตรวจแล้วว่า component เป็นของโปรเจกต์นี้และรันเป็น container (requireMountableComponent)
+ * มีผลใน deploy ถัดไป เหมือนการแก้ volume อื่น ๆ
+ */
+export function setVolumeMount(
+  db: Database,
+  volumeId: string,
+  projectId: string,
+  params: VolumeMountParams,
+): VolumeDto {
+  const vol = getVolume(db, volumeId);
+  if (!vol || vol.projectId !== projectId || vol.lifecycle === "deleted") {
+    throw new AppError("VOLUME_NOT_FOUND", { th: "ไม่พบ volume นี้", en: "Volume not found" });
+  }
+  if (!vol.componentId) {
+    throw new AppError(
+      "VALIDATION_ERROR",
+      {
+        th: "volume นี้ยังไม่มี component หลัก — mount ร่วมได้เฉพาะ volume ของโปรเจกต์ compose ที่ผูก component แล้ว",
+        en: "This volume has no primary component. Only volumes attached to a component in a compose project can be shared",
+      },
+      { field: "componentId" },
+    );
+  }
+  if (params.componentId === vol.componentId) {
+    throw new AppError(
+      "VOLUME_DUPLICATE_MOUNT",
+      {
+        th: "component นี้เป็น mount หลักของ volume อยู่แล้ว — แก้ mount path ที่ตัว volume แทน",
+        en: "This component is already the volume's primary mount. Edit the volume itself instead",
+      },
+      { field: "componentId" },
+    );
+  }
+
+  const pathCheck = validateMountPath(params.mountPath);
+  if (!pathCheck.ok) {
+    throw new AppError("VOLUME_INVALID_PATH", pathCheck.reasonText, { field: "mountPath" });
+  }
+
+  const existing = vol.extraMounts.find((m) => m.componentId === params.componentId);
+  // path ซ้ำใน container ของ component เดียวกัน (ยกเว้นแก้ mount เดิมของ volume นี้ที่ path เดิม)
+  if (
+    existing?.mountPath !== params.mountPath &&
+    mountPathTaken(db, projectId, params.componentId, params.mountPath)
+  ) {
+    throw duplicateMountError(params.mountPath, true);
+  }
+
+  const readOnly = params.readOnly ?? false;
+  assertSingleWriter(vol.accessMode, !vol.readOnly, [
+    ...vol.extraMounts.filter((m) => m.componentId !== params.componentId),
+    { readOnly },
+  ]);
+
+  db.query(
+    `INSERT INTO volume_mounts (volume_id, component_id, mount_path, read_only, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (volume_id, component_id)
+     DO UPDATE SET mount_path = excluded.mount_path, read_only = excluded.read_only`,
+  ).run(volumeId, params.componentId, params.mountPath, readOnly ? 1 : 0, Date.now());
+  db.query("UPDATE volumes SET updated_at = ? WHERE id = ?").run(Date.now(), volumeId);
+  return reloadVolume(db, volumeId);
+}
+
+/** อ่าน volume หลังเขียน — แถวต้องมีอยู่เพราะเพิ่งตรวจไปในธุรกรรมเดียวกัน */
+function reloadVolume(db: Database, volumeId: string): VolumeDto {
+  const vol = getVolume(db, volumeId);
+  if (!vol) throw new AppError("VOLUME_NOT_FOUND", { th: "ไม่พบ volume นี้", en: "Volume not found" });
+  return vol;
+}
+
+/** เอา mount เพิ่มของ component ออก — container ของ component นั้นจะไม่ mount ตั้งแต่ deploy ถัดไป */
+export function removeVolumeMount(
+  db: Database,
+  volumeId: string,
+  projectId: string,
+  componentId: string,
+): VolumeDto {
+  const vol = getVolume(db, volumeId);
+  if (!vol || vol.projectId !== projectId || vol.lifecycle === "deleted") {
+    throw new AppError("VOLUME_NOT_FOUND", { th: "ไม่พบ volume นี้", en: "Volume not found" });
+  }
+  const result = db
+    .query("DELETE FROM volume_mounts WHERE volume_id = ? AND component_id = ?")
+    .run(volumeId, componentId);
+  if (result.changes === 0) {
+    throw new AppError("NOT_FOUND", {
+      th: "component นี้ไม่ได้ mount volume นี้",
+      en: "This component does not mount this volume",
+    });
+  }
+  db.query("UPDATE volumes SET updated_at = ? WHERE id = ?").run(Date.now(), volumeId);
+  return reloadVolume(db, volumeId);
 }
 
 /** lifecycle: active → detached (volume จะไม่ถูก mount บน deploy ถัดไป) */

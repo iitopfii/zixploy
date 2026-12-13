@@ -1233,6 +1233,82 @@ describe("runComposePipeline — named volume ต่อ component (0.1.24)", () 
   });
 });
 
+describe("runComposePipeline — volume ร่วมหลาย component (0.1.32)", () => {
+  test("volume เดียว mount เข้า app (rw) และ worker (ro) คนละ path · สร้าง Docker volume ครั้งเดียว", async () => {
+    const db = makeDb();
+    const projectId = insertComposeProject(db);
+    const appId = insertComponent(db, projectId, {
+      name: "app",
+      sourceKind: "image",
+      imageRef: "ghcr.io/acme/app:1",
+      isWeb: true,
+      webPort: 3000,
+    });
+    const workerId = insertComponent(db, projectId, {
+      name: "worker",
+      sourceKind: "image",
+      imageRef: "ghcr.io/acme/app:1",
+      position: 1,
+    });
+    insertComponent(db, projectId, {
+      name: "redis",
+      sourceKind: "image",
+      imageRef: "redis:7",
+      position: 2,
+    });
+    const now = Date.now();
+    const volId = ulid();
+    const dockerName = `zxvol-${volId.toLowerCase()}`;
+    db.query(
+      `INSERT INTO volumes (id, project_id, display_name, docker_name, mount_path, component_id, created_at, updated_at)
+       VALUES (?, ?, 'uploads', ?, '/app/.data/uploads', ?, ?, ?)`,
+    ).run(volId, projectId, dockerName, appId, now, now);
+    db.query(
+      `INSERT INTO volume_mounts (volume_id, component_id, mount_path, read_only, created_at)
+       VALUES (?, ?, '/srv/uploads', 1, ?)`,
+    ).run(volId, workerId, now);
+    // volume ที่ detached → mount ร่วมต้องไม่ถูกโหลด
+    const detachedId = ulid();
+    db.query(
+      `INSERT INTO volumes (id, project_id, display_name, docker_name, mount_path, component_id, lifecycle, created_at, updated_at)
+       VALUES (?, ?, 'old', ?, '/old', ?, 'detached', ?, ?)`,
+    ).run(detachedId, projectId, `zxvol-${detachedId.toLowerCase()}`, appId, now, now);
+    db.query(
+      `INSERT INTO volume_mounts (volume_id, component_id, mount_path, read_only, created_at)
+       VALUES (?, ?, '/old', 0, ?)`,
+    ).run(detachedId, workerId, now);
+
+    const deploymentId = insertDeployment(db, projectId);
+    const docker = mockDocker();
+    const result = await runComposePipeline(
+      baseDeps(db, docker),
+      makeJob(projectId, deploymentId),
+      { ...GITHUB_PAYLOAD, source: { type: "images" } },
+      new AbortController().signal,
+    );
+    expect(result.outcome).toBe("done");
+
+    const created = docker.calls.filter((c) => c.method === "createVolume");
+    expect(created).toHaveLength(1);
+    expect((created[0]!.args[0] as { name: string }).name).toBe(dockerName);
+
+    type Mount = { dockerName: string; mountPath: string; readOnly?: boolean };
+    const mountsFor = (alias: string) => {
+      const call = docker.calls.find(
+        (c) =>
+          c.method === "createContainer" &&
+          (c.args[0] as { networkAliases?: string[] }).networkAliases?.[0] === alias,
+      );
+      return (call?.args[0] as { volumes?: Mount[] } | undefined)?.volumes;
+    };
+    expect(mountsFor("app")).toEqual([{ dockerName, mountPath: "/app/.data/uploads" }]);
+    expect(mountsFor("worker")).toEqual([
+      { dockerName, mountPath: "/srv/uploads", readOnly: true },
+    ]);
+    expect(mountsFor("redis")).toBeUndefined();
+  });
+});
+
 describe("runComposePipeline — link network (0.1.26)", () => {
   function setLink(db: Db, projectId: string, link: string | null) {
     db.query("UPDATE projects SET link_network = ? WHERE id = ?").run(link, projectId);

@@ -171,11 +171,11 @@ async function saveSchedule() {
   }
 }
 
+// fullDateTime จัดรูปแบบตามภาษาที่เลือกในแอป (ไม่ใช่ภาษาของเบราว์เซอร์) — อ่าน locale แบบ reactive
+// ข้อความจึงเปลี่ยนตามทันทีเมื่อสลับภาษา
 const nextRunLabel = computed(() => {
   const at = maintenance.value?.schedule.nextRunAt;
-  return at
-    ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-    : "";
+  return at ? fullDateTime(at) : "";
 });
 
 /** งานล่าสุดที่จบแล้ว — แสดงผลลัพธ์ครั้งก่อน */

@@ -36,7 +36,10 @@
       "projects": "Projects they can reach",
       "projectsAdmin": "An admin already sees every project",
       "projectsEmpty": "There are no projects to choose from yet",
-      "selfNote": "This is your own account. You cannot change your own role or disable it"
+      "selfNote": "This is your own account. You cannot change your own role or disable it",
+      "usernameInvalid": "Username must be 3–64 letters, digits, dots, hyphens or underscores (no spaces or non-Latin characters)",
+      "passwordShort": "Password is too short. It needs at least {n} characters (now {count})",
+      "required": "Fill in {fields} before saving"
     },
     "action": {
       "edit": "Edit",

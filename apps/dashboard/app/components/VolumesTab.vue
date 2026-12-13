@@ -122,6 +122,10 @@ async function createVolume() {
     createForm.displayName = "";
     createForm.mountPath = "";
     createForm.hostPath = "";
+    // คืนค่าเริ่มต้นทุกช่อง — เดิม read-only/access mode ค้างจาก volume ก่อน ทำให้ volume ถัดไป
+    // กลายเป็น read-only โดยไม่ตั้งใจถ้าไม่สังเกต
+    createForm.accessMode = "shared-safe";
+    createForm.readOnly = false;
     await fetchVolumes();
   } catch {
     createError.value = t("common.apiUnreachable");

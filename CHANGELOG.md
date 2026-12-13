@@ -9,6 +9,17 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ---
 
+## [0.1.34] — 2026-12-13
+
+### Fixed
+- **image เก่าสะสมใน project แบบ compose** — deploy หลาย component ไม่เคยลบ image เก่า ตอนนี้ลบหลัง deploy
+  สำเร็จทุกครั้ง (best-effort) เก็บ image ของ 3 deployment ล่าสุดตาม label `platform.deployment_id`
+  · ไม่ลบ image ที่ container (รวมที่หยุดอยู่) ยังใช้ และไม่แตะ image ที่ pull มา (postgres/redis ฯลฯ)
+  · image ที่ค้างอยู่แล้วถูกกวาดใน deploy สำเร็จครั้งถัดไป
+- retention ของ project แบบ single นับ deployment ทุกแบบ (เดิมกรองเฉพาะที่มี image_tag)
+
+---
+
 ## [0.1.33] — 2026-12-13
 
 ### Fixed
